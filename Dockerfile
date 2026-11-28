@@ -1,4 +1,4 @@
-# Email labeller as one Node process: KV and the Gmail Channel's state in /app/.data, the Schedules on a timer.
+# Email labeller as one Node process: KV, the Gmail Channel's state, and the Database in /app/.data, the Schedules on a timer.
 FROM node:24-bookworm-slim AS build
 WORKDIR /app
 RUN corepack enable
@@ -6,6 +6,8 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY . .
 ENV LABELLER_HOST=node
+# The origin the Console calls, such as https://labeller.example.com. Without it, the Console can't connect Google.
+ARG LABELLER_PUBLIC_URL
 RUN pnpm build
 
 FROM node:24-bookworm-slim
@@ -14,7 +16,8 @@ COPY --from=build /app/.output ./.output
 RUN mkdir .data && chown node:node .data
 USER node
 ENV HOST=0.0.0.0 PORT=3000 NODE_ENV=production
-# Everything the labeller writes stays on the volume: the Gmail cursor and lock, KV, and the Invocation journal.
+# Everything the labeller writes stays on the volume: the Gmail cursor and lock, KV, the Database with the `google`
+# Connection, and the Invocation journal.
 ENV VITEHUB_AGENT_STATE_URL=file:.data/agent-state.db VITEHUB_AGENT_INVOCATIONS_DATABASE_URL=file:.data/agent-invocations.sqlite
 EXPOSE 3000
 VOLUME /app/.data

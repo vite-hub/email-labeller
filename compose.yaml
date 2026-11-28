@@ -1,7 +1,11 @@
 services:
   labeller:
     image: ghcr.io/vite-hub/email-labeller:latest
-    build: .
+    build:
+      context: .
+      args:
+        # Your HTTPS origin, for the Console and its Connect button. Set it in .env and build with --build.
+        LABELLER_PUBLIC_URL: ${LABELLER_PUBLIC_URL:-}
     env_file: .env
     ports:
       - "127.0.0.1:3000:3000"

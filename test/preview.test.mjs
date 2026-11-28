@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -8,8 +9,11 @@ import { resolve } from 'node:path'
 import { after, before, test } from 'node:test'
 
 const token = 'fixture-admin-token-with-32-characters'
-const oauth = { clientId: 'fixture-client.apps.googleusercontent.com', clientSecret: 'fixture-client-secret', refreshToken: 'fixture-refresh-token' }
+const oauth = { clientId: 'fixture-client.apps.googleusercontent.com', clientSecret: 'fixture-client-secret', code: 'fixture-authorization-code' }
 const accessToken = 'fixture-access-token'
+// The test signs Console calls like console.vitehub.dev does, with its own key pair: `VITEHUB_CONSOLE_KEY_TEST` on the app.
+const consoleKey = generateKeyPairSync('ed25519').privateKey
+const consolePublicKey = consoleKey.export({ format: 'jwk' }).x
 const typesafeKey = 'fixture-typesafe-key'
 const calls = []
 const writes = []
@@ -60,7 +64,28 @@ function gmail(method, path, body) {
   throw new Error(`Unexpected Gmail request: ${route}`)
 }
 
-let worker, server, directory, entry, base, logs = ''
+let worker, server, directory, entry, base, authorization, logs = ''
+
+/** Calls an Operation on `POST /_vitehub/rpc`, signed as https://vitehub.dev/docs/console/signed-requests describes. */
+async function rpc(name, input, { signed = true } = {}) {
+  const url = new URL('/_vitehub/rpc', base)
+  const body = JSON.stringify({ t: 'q', i: 'test', m: name, a: [input] })
+  const headers = { 'content-type': 'application/json' }
+  if (signed) {
+    const time = String(Math.floor(Date.now() / 1000))
+    const digest = createHash('sha256').update(body).digest('base64url')
+    const caller = Buffer.from(JSON.stringify({ via: 'cli' })).toString('base64url')
+    const text = ['vitehub-signature-v1', 'POST', url.pathname, url.origin, time, 'TEST', digest, caller].join('\n')
+    const signature = sign(null, Buffer.from(text), consoleKey).toString('base64url')
+    Object.assign(headers, { 'x-vitehub-caller': caller,
+      'x-vitehub-signature': `key=TEST, t=${time}, origin=${url.origin}, body=${digest}, v1=${signature}` })
+  }
+  const response = await fetch(url, { method: 'POST', headers, body })
+  if (!signed) return response
+  const reply = await response.json()
+  assert.equal(reply.e, undefined, `${name}: ${JSON.stringify(reply.e)}\n${logs}`)
+  return reply.r
+}
 
 before(async () => {
   // Stands in for Google OAuth, the Gmail API, and TypeSafe. The test entry below sends the Worker's requests here.
@@ -72,7 +97,10 @@ before(async () => {
     try {
       if (url.pathname === '/oauth/token') {
         tokenRequests.push(Object.fromEntries(new URLSearchParams(body)))
-        return reply(200, { access_token: accessToken, expires_in: 3600, token_type: 'Bearer' })
+        // Google's answer to a code exchange: tokens, and an ID token that names the account.
+        const claims = Buffer.from(JSON.stringify({ iss: 'https://accounts.google.com', sub: '1', email: 'fixture@example.com', email_verified: true })).toString('base64url')
+        return reply(200, { access_token: accessToken, refresh_token: 'fixture-refresh-token', expires_in: 3600, token_type: 'Bearer',
+          scope: 'openid email https://www.googleapis.com/auth/gmail.modify', id_token: `e30.${claims}.c2ln` })
       }
       if (url.pathname.startsWith('/typesafe/')) {
         jevRequests.push({ path: url.pathname.slice('/typesafe'.length), authorization: request.headers.authorization })
@@ -112,11 +140,15 @@ export default worker
   if (config.assets) config.assets.directory = resolve(output, config.assets.directory)
   delete config.routes
   delete config.account_id
-  config.vars = { GMAIL_CLIENT_ID: oauth.clientId,
+  config.vars = { GOOGLE_CLIENT_ID: oauth.clientId, VITEHUB_CONSOLE_KEY_TEST: consolePublicKey,
     LABELLER_DRY_RUN: 'false', LABELLER_TRASH_ENABLED: 'true', LABELLER_CLEANUP_ENABLED: 'false' }
+  // A build without CLOUDFLARE_D1_DATABASE_ID has no `DB` binding. Local D1 takes any ID.
+  if (!config.d1_databases?.some(database => database.binding === 'DB')) {
+    config.d1_databases = [...config.d1_databases ?? [], { binding: 'DB', database_name: 'email-labeller', database_id: '00000000-0000-0000-0000-000000000000' }]
+  }
   await writeFile(resolve(directory, 'wrangler.json'), JSON.stringify(config))
   await writeFile(resolve(directory, '.dev.vars'), [
-    `GMAIL_CLIENT_SECRET=${oauth.clientSecret}`, `GMAIL_REFRESH_TOKEN=${oauth.refreshToken}`,
+    `GOOGLE_CLIENT_SECRET=${oauth.clientSecret}`, `VITEHUB_CONNECTIONS_KEY=${randomBytes(32).toString('base64url')}`,
     `TYPESAFE_API_KEY=${typesafeKey}`, `VITEHUB_SECRET=${token}`, '',
   ].join('\n'), { mode: 0o600 })
   // Wrangler needs a fixed free port; the fixture owns and releases the probe first.
@@ -140,6 +172,13 @@ export default worker
     if (Date.now() > deadline) throw new Error(logs)
     await new Promise(resolve => setTimeout(resolve, 100))
   }
+
+  // Connect Google as in production: the Console starts the sign-in, Google sends the browser to the app's callback with
+  // a code, and the app exchanges it at the fixture's token endpoint.
+  const { url } = await rpc('connections.connect', { name: 'google' })
+  authorization = new URL(url)
+  const callback = await fetch(`${base}/_vitehub/connections/callback?code=${oauth.code}&state=${authorization.searchParams.get('state')}`)
+  assert.equal(callback.status, 200, `${await callback.text()}\n${logs}`)
 })
 
 after(async () => {
@@ -167,11 +206,29 @@ test('preview uses ordered rules through the Gmail API without Gmail writes in l
   assert.equal(calls.some(route => route.startsWith('POST') || route.startsWith('PATCH')), false)
 })
 
-test('the Gmail Channel gets its access token with the OAuth client and refresh token', () => {
-  assert.ok(tokenRequests.length > 0)
-  assert.deepEqual(tokenRequests[0], {
-    client_id: oauth.clientId, client_secret: oauth.clientSecret, refresh_token: oauth.refreshToken, grant_type: 'refresh_token',
-  })
+test('Connect asks Google for gmail.modify and exchanges the code once', () => {
+  assert.equal(authorization.origin + authorization.pathname, 'https://accounts.google.com/o/oauth2/v2/auth')
+  assert.equal(authorization.searchParams.get('client_id'), oauth.clientId)
+  assert.equal(authorization.searchParams.get('redirect_uri'), `${base}/_vitehub/connections/callback`)
+  assert.ok(authorization.searchParams.get('scope').split(' ').includes('https://www.googleapis.com/auth/gmail.modify'))
+  assert.equal(authorization.searchParams.get('access_type'), 'offline')
+  // The fixture's Gmail API answers 401 without the Connection's access token, so every Gmail call above carried it.
+  assert.deepEqual(tokenRequests.map(({ grant_type, code }) => [grant_type, code]), [['authorization_code', oauth.code]])
+})
+
+test('the Console sees the google Connection as connected', async () => {
+  const connections = await rpc('connections.list', {})
+  const google = (connections.items ?? connections).find(item => item.name === 'google')
+  assert.equal(google?.status, 'connected', JSON.stringify(connections))
+})
+
+test('the admin Operations run through signed Console calls only', async () => {
+  const preview = await rpc('labeller.preview', { max: 2 })
+  assert.deepEqual(preview.decisions.map(({ messageId, result }) => [messageId, result.label]), [['bot', 'GitHub/Bots'], ['github', 'GitHub']])
+  const plan = await rpc('labeller.labels', {})
+  assert.equal(calls.some(route => route === 'POST labels' || route === 'PATCH labels/:id'), false, JSON.stringify(plan))
+  const unsigned = await rpc('labeller.preview', { max: 2 }, { signed: false })
+  assert.equal(unsigned.status, 401, logs)
 })
 
 test('disabled cleanup returns the upstream preview without trashing messages', async () => {

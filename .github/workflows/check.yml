@@ -19,8 +19,11 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # The build generates .vitehub/types, which typecheck reads.
+      # The build generates .vitehub/types, which typecheck reads. The D1 output needs a database id at build time;
+      # the all-zero placeholder passes, and the test binds a local D1 in its place.
       - run: pnpm build
+        env:
+          CLOUDFLARE_D1_DATABASE_ID: 00000000-0000-0000-0000-000000000000
       - run: pnpm typecheck
       - run: pnpm test
       # The Docker image builds the same app for one Node process.

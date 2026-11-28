@@ -1,15 +1,20 @@
+import { fileURLToPath } from 'node:url'
 import { nitro } from 'nitro/vite'
 import { defineConfig, loadEnv } from 'vite'
 import { vitehub } from 'vite-hub'
 import { env } from 'vite-hub/env'
+import type { OperationContributingPlugin } from 'vite-hub/operations'
 
 /**
  * Where the labeller runs:
- * - `cloudflare` (the default): a Worker with KV, Cron Triggers, and Durable Object state.
- * - `vercel`: Vercel Functions with Vercel Cron Jobs, and the Gmail Channel's state in a remote libSQL database
- *   (VITEHUB_AGENT_STATE_URL).
- * - `node`: one Node process, as in the Docker image: KV and Agent state in files under `.data/`, and the Schedules on a
- *   timer inside the process.
+ * - `cloudflare` (the default): a Worker with KV, D1, Cron Triggers, and Durable Object state.
+ * - `vercel`: Vercel Functions with Vercel Cron Jobs, and the Gmail Channel's state and the Database in one remote
+ *   libSQL database, such as Turso.
+ * - `node`: one Node process, as in the Docker image: KV, Agent state, and the Database in files under `.data/`, and the
+ *   Schedules on a timer inside the process.
+ *
+ * The Database holds the `google` Connection's encrypted grant and its activity. Connections create their tables when
+ * they first open the Database, so there are no migrations to run.
  */
 const hosts = ['cloudflare', 'vercel', 'node'] as const
 const host = process.env.LABELLER_HOST || 'cloudflare'
@@ -23,20 +28,40 @@ const hostOptions = {
     ...deployment.CLOUDFLARE_WORKER_DOMAIN && { publicUrl: `https://${deployment.CLOUDFLARE_WORKER_DOMAIN}` },
     // ViteHub writes the `KV` binding and the Agent state Durable Object.
     kv: { driver: 'cloudflare', namespaceId: deployment.CLOUDFLARE_KV_NAMESPACE_ID },
+    // D1 as the `DB` binding.
+    database: { driver: 'cloudflare', databaseName: 'email-labeller', databaseId: deployment.CLOUDFLARE_D1_DATABASE_ID },
     agent: true,
   },
   vercel: {
     // A function's filesystem doesn't last, so the Gmail cursor and mailbox lock go to libSQL, such as Turso:
     // VITEHUB_AGENT_STATE_URL and VITEHUB_AGENT_STATE_AUTH_TOKEN, read when the function starts.
     agent: { providers: { state: { driver: 'libsql' } } },
+    // The Database shares that libSQL database. Its tables don't overlap with the Agent state's.
+    database: {
+      connection: {
+        url: env({ source: env.source('VITEHUB_AGENT_STATE_URL') }),
+        authToken: env({ secret: true, source: env.source('VITEHUB_AGENT_STATE_AUTH_TOKEN') }),
+      },
+    },
   },
   node: {
     trustProxy: true,
+    // Node builds the request URL from the caller's Host, so the Console's signed calls, Connect among them, need the
+    // app's origin at build time: LABELLER_PUBLIC_URL, such as https://labeller.example.com.
+    ...process.env.LABELLER_PUBLIC_URL && { publicUrl: process.env.LABELLER_PUBLIC_URL },
     kv: { driver: 'fs-lite', base: '.data/kv' },
     // The Gmail Channel keeps its history cursor and mailbox lock in libSQL (VITEHUB_AGENT_STATE_URL).
     agent: { providers: { state: { driver: 'libsql', url: process.env.VITEHUB_AGENT_STATE_URL || 'file:.data/agent-state.db' } } },
+    // A SQLite file on the `.data/` volume.
+    database: { connection: { url: 'file:.data/database.db' } },
   },
 } as const
+
+// The admin actions in server/operations.ts, as Console actions, `vitehub labeller …` commands, and MCP tools.
+const labellerOperations = {
+  name: 'labeller-operations',
+  vitehub: { operations: [{ module: fileURLToPath(new URL('./server/operations.ts', import.meta.url)), export: 'labellerOperations' }] },
+} satisfies OperationContributingPlugin
 
 export default defineConfig({
   plugins: [
@@ -44,20 +69,15 @@ export default defineConfig({
       host: host as typeof hosts[number],
       env: {
         server: {
-          // The Gmail Channel calls the Gmail API with a Google OAuth client and a refresh token for your mailbox.
-          gmail: {
-            clientId: env({ source: env.source('GMAIL_CLIENT_ID') }),
-            clientSecret: env({ secret: true, source: env.source('GMAIL_CLIENT_SECRET') }),
-            refreshToken: env({ secret: true, source: env.source('GMAIL_REFRESH_TOKEN') }),
-            pubsubTopic: env({ optional: true, source: env.source('GMAIL_PUBSUB_TOPIC') }),
-            pubsubAudience: env({ optional: true, source: env.source('PUBSUB_AUDIENCE') }),
-            pubsubServiceAccount: env({ optional: true, source: env.source('PUBSUB_SERVICE_ACCOUNT') }),
-            pubsubSubscription: env({ optional: true, source: env.source('GMAIL_PUBSUB_SUBSCRIPTION') }),
+          // The `google` Connection's OAuth client (server/connections/google.ts). The Gmail Channel reads its push
+          // settings, GMAIL_PUBSUB_*, from the environment itself.
+          google: {
+            clientId: env({ source: env.source('GOOGLE_CLIENT_ID') }),
+            clientSecret: env({ secret: true, source: env.source('GOOGLE_CLIENT_SECRET') }),
           },
         },
       },
       comments: false,
-      database: false,
       // Open the deployed app at console.vitehub.dev. The Console signs each call; the app keeps its public key in a
       // VITEHUB_CONSOLE_KEY_* variable. `vite dev` serves the Operations endpoint to this machine only.
       console: true,
@@ -66,5 +86,6 @@ export default defineConfig({
       ...hostOptions[host as typeof hosts[number]],
     }),
     nitro() as never,
+    labellerOperations,
   ],
 })
