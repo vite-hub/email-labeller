@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
-import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto'
+import { spawn, spawnSync } from 'node:child_process'
+import { createHash, createHmac, generateKeyPairSync, randomBytes, sign } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -19,6 +19,12 @@ const calls = []
 const writes = []
 const tokenRequests = []
 const jevRequests = []
+// Webhook deliveries the fixture received: raw body and headers, in order.
+const hooks = []
+// The receivers' copies of LABELLER_WEBHOOK_SECRET and LABELLER_ALERTS_WEBHOOK_SECRET.
+const secrets = { mail: 'fixture-mail-webhook-secret', alerts: 'fixture-alerts-webhook-secret' }
+// While true, Gmail answers 500 to the history the poll Schedule reads.
+let historyFails = false
 const labels = [{ id: 'INBOX', name: 'INBOX', type: 'system' }, { id: 'CATEGORY_PROMOTIONS', name: 'CATEGORY_PROMOTIONS', type: 'system' }]
 const fixtures = [
   ['bot', 'notifications@github.com', 'Re: issue', { 'X-GitHub-Sender': 'renovate[bot]' }],
@@ -44,7 +50,9 @@ function gmail(method, path, body) {
   calls.push(route)
   switch (route) {
     case 'GET profile': return { emailAddress: 'fixture@example.com', historyId: '1' }
-    case 'GET history': return { historyId: '2', history: [] }
+    case 'GET history':
+      if (historyFails) throw new Error('Fixture Gmail history outage')
+      return { historyId: '2', history: [] }
     case 'GET labels': return { labels }
     case 'GET labels/:id': return labels.find(label => label.id === id)
     case 'POST labels': {
@@ -95,6 +103,10 @@ before(async () => {
     const url = new URL(request.url, 'http://fixture')
     const reply = (status, value) => response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value))
     try {
+      if (url.pathname.startsWith('/hooks/')) {
+        hooks.push({ webhook: url.pathname.slice('/hooks/'.length), headers: request.headers, body })
+        return reply(200, {})
+      }
       if (url.pathname === '/oauth/token') {
         tokenRequests.push(Object.fromEntries(new URLSearchParams(body)))
         // Google's answer to a code exchange: tokens, and an ID token that names the account.
@@ -146,10 +158,16 @@ export default worker
   if (!config.d1_databases?.some(database => database.binding === 'DB')) {
     config.d1_databases = [...config.d1_databases ?? [], { binding: 'DB', database_name: 'email-labeller', database_id: '00000000-0000-0000-0000-000000000000' }]
   }
+  // The build writes the D1 migrations next to the Worker. Wrangler resolves `migrations_dir` from the config's folder.
+  for (const database of config.d1_databases) {
+    if (database.migrations_dir) database.migrations_dir = resolve(output, database.migrations_dir)
+  }
   await writeFile(resolve(directory, 'wrangler.json'), JSON.stringify(config))
   await writeFile(resolve(directory, '.dev.vars'), [
     `GOOGLE_CLIENT_SECRET=${oauth.clientSecret}`, `VITEHUB_CONNECTIONS_KEY=${randomBytes(32).toString('base64url')}`,
-    `TYPESAFE_API_KEY=${typesafeKey}`, `VITEHUB_SECRET=${token}`, '',
+    `TYPESAFE_API_KEY=${typesafeKey}`, `VITEHUB_SECRET=${token}`,
+    `LABELLER_WEBHOOK_URL=${fixture}/hooks/mail`, `LABELLER_WEBHOOK_SECRET=${secrets.mail}`,
+    `LABELLER_ALERTS_WEBHOOK_URL=${fixture}/hooks/alerts`, `LABELLER_ALERTS_WEBHOOK_SECRET=${secrets.alerts}`, '',
   ].join('\n'), { mode: 0o600 })
   // Wrangler needs a fixed free port; the fixture owns and releases the probe first.
   const probe = createServer().listen(0, '127.0.0.1')
@@ -157,8 +175,13 @@ export default worker
   const port = probe.address().port
   await new Promise(resolve => probe.close(resolve))
   base = `http://127.0.0.1:${port}`
+  // The Webhooks deliveries table, from the migration the build copies next to the Worker, as `pnpm run deploy` applies it.
+  const migrate = spawnSync(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'd1', 'migrations', 'apply', 'DB', '--local',
+    '--config', resolve(directory, 'wrangler.json'), '--persist-to', resolve(directory, 'state')], { encoding: 'utf8', env: { ...process.env, CI: '1' } })
+  assert.equal(migrate.status, 0, migrate.stdout + migrate.stderr)
+  // `--test-scheduled` serves `/cdn-cgi/handler/scheduled`, which fires a Cron Trigger by hand.
   worker = spawn(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'dev', '--local', '--config', resolve(directory, 'wrangler.json'),
-    '--ip', '127.0.0.1', '--port', String(port), '--persist-to', resolve(directory, 'state')], { stdio: ['ignore', 'pipe', 'pipe'] })
+    '--ip', '127.0.0.1', '--port', String(port), '--persist-to', resolve(directory, 'state'), '--test-scheduled'], { stdio: ['ignore', 'pipe', 'pipe'] })
   for (const stream of [worker.stdout, worker.stderr]) stream.on('data', chunk => { logs += chunk })
   const deadline = Date.now() + 30_000
   while (true) {
@@ -187,6 +210,24 @@ after(async () => {
   if (entry) await rm(entry, { force: true })
   if (directory) await rm(directory, { recursive: true, force: true })
 })
+
+/**
+ * Waits for the fixture's receiver to get a delivery with `x-vitehub-event: <event>`, checks its HMAC-SHA256 signature
+ * against the receiver's secret, and returns the parsed body.
+ */
+async function receivedHook(event) {
+  const deadline = Date.now() + 30_000
+  while (true) {
+    const hook = hooks.find(hook => hook.headers['x-vitehub-event'] === event)
+    if (hook) {
+      const signature = createHmac('sha256', secrets[hook.webhook]).update(hook.body).digest('hex')
+      assert.equal(hook.headers['x-hub-signature-256'], `sha256=${signature}`, `${event}: the signature does not match the ${hook.webhook} secret`)
+      return JSON.parse(hook.body)
+    }
+    assert.ok(Date.now() < deadline, `No ${event} webhook arrived within 30 seconds\n${logs}`)
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+}
 
 async function api(path, body) {
   const response = await fetch(`${base}/api/${path}`, { method: 'POST',
@@ -231,6 +272,13 @@ test('the admin Operations run through signed Console calls only', async () => {
   assert.equal(unsigned.status, 401, logs)
 })
 
+test('previews send no webhook', async () => {
+  await api('preview', { ids: ['bot'] })
+  // sendWebhook() stores a delivery before it returns, so an empty list means no send happened.
+  assert.deepEqual(await rpc('webhooks.deliveries', { webhook: 'mail' }), [])
+  assert.equal(hooks.length, 0, JSON.stringify(hooks))
+})
+
 test('disabled cleanup returns the upstream preview without trashing messages', async () => {
   const { cleanup } = await api('cleanup', {})
   assert.equal(cleanup.applied, false)
@@ -268,6 +316,12 @@ test('backfill applies the rule label and its trash action', async () => {
   assert.deepEqual(backfill.decisions.map(({ messageId, result }) => [messageId, result.label]), [['bot', 'GitHub/Bots']])
   // The preset's hook runs once per message: one label write and one move to Trash.
   assert.deepEqual(writes.filter(([, id]) => id === 'bot'), [['modify', 'bot', ['GitHub/Bots']], ['trash', 'bot']])
+  // The owner hears what happened, without the subject, sender, or body.
+  assert.deepEqual(await receivedHook('mail.labelled'), {
+    event: 'mail.labelled', messageId: 'bot', threadId: 'bot', label: 'GitHub/Bots', rule: 'deleteGithubBots', confidence: null,
+    archived: false, trashed: true, text: 'Labelled a message GitHub/Bots by rule deleteGithubBots and moved it to Trash.',
+  })
+  assert.equal(hooks.filter(hook => hook.webhook === 'mail').length, 1, JSON.stringify(hooks))
 })
 
 test('without LABELLER_GATEWAY, Jev runs on TypeSafe directly with TYPESAFE_API_KEY', async () => {
@@ -277,4 +331,28 @@ test('without LABELLER_GATEWAY, Jev runs on TypeSafe directly with TYPESAFE_API_
   assert.equal(writes.some(([, id]) => id === 'jev'), false)
   assert.ok(jevRequests.length > 0, logs)
   assert.ok(jevRequests.every(({ authorization }) => authorization?.includes(typesafeKey)), JSON.stringify(jevRequests))
+})
+
+test('a failing poll Schedule sends a signed schedule.failed alert', async () => {
+  historyFails = true
+  try {
+    // Fires the Worker's scheduled handler for the poll's cron, as Cloudflare does every five minutes.
+    // The handler throws, so Wrangler answers 500.
+    const fired = await fetch(`${base}/cdn-cgi/handler/scheduled?cron=${encodeURIComponent('*/5 * * * *')}`)
+    assert.equal(fired.status, 500, logs)
+    // The alerts webhook waits a minute for more failures. Deliver the pending alert now instead.
+    const deadline = Date.now() + 30_000
+    let pending
+    while (!(pending = (await rpc('webhooks.pending', { webhook: 'alerts' })).find(delivery => delivery.event === 'schedule.failed'))) {
+      assert.ok(Date.now() < deadline, `No schedule.failed delivery within 30 seconds\n${logs}`)
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    await rpc('webhooks.flush', { id: pending.id })
+    const alert = await receivedHook('schedule.failed')
+    assert.equal(alert.event, 'schedule.failed')
+    assert.equal(alert.schedule, 'gmail')
+    assert.match(alert.error.message, /500/)
+    assert.equal(typeof alert.text, 'string')
+  }
+  finally { historyFails = false }
 })
