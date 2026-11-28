@@ -32,7 +32,7 @@ You need:
 
 - **A Google Cloud project** with the Gmail API and an OAuth client. The steps are below.
 - **A key for one Jev gateway:** a TypeSafe API key by default, or a Vercel or Cloudflare AI Gateway. See [Jev gateway](#jev-gateway).
-- Node.js 24.15+ and pnpm. Then deploy it to [Cloudflare Workers](#cloudflare-workers), [Vercel](#vercel), or anywhere that runs [Docker](#docker).
+- Node.js 24.15+ and pnpm. Then deploy it to [Cloudflare Workers](#cloudflare-workers) or anywhere that runs [Docker](#docker). [Vercel](#vercel) support waits on a ViteHub fix.
 
 Select **Use this template** on GitHub, or clone the repository, then:
 
@@ -142,6 +142,9 @@ The build copies the other settings from `.env` into the Worker config, so rebui
 To deploy every push to `main`, connect the repository in **Workers Builds** with the build command `pnpm build` and the deploy command `pnpm run deploy`, and add the non-secret settings from `.env` as build variables. Or deploy from GitHub Actions: add them as repository variables, a `CLOUDFLARE_API_TOKEN` secret, and the variable `DEPLOY_ENABLED=true`. Unset `LABELLER_*` variables fall back to their safe defaults, so set `LABELLER_DRY_RUN=false` there too.
 
 ### Vercel
+
+> [!WARNING]
+> The Vercel build fails for now. ViteHub bundles each Schedule into its own Vercel Function and stops at the first import it can't resolve. Optional packages that ViteHub loads only when needed, such as `@ai-sdk/anthropic` in `@vite-hub/gateways` and `@vite-hub/auth/server` in the Console, count as unresolved. These steps work once ViteHub leaves optional imports out of that bundle.
 
 On Vercel, the labeller runs as Vercel Functions, the two Schedules are Vercel Cron Jobs, and the Gmail Channel keeps its cursor and mailbox lock in a libSQL database, because a function's filesystem doesn't last.
 

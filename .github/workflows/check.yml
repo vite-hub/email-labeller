@@ -27,7 +27,3 @@ jobs:
       - run: pnpm build
         env:
           LABELLER_HOST: node
-      # The same app as Vercel Functions and Cron Jobs.
-      - run: pnpm build
-        env:
-          LABELLER_HOST: vercel
