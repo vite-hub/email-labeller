@@ -1,57 +1,30 @@
-import { useServerEnv } from 'vite-hub/env'
 import type { GmailClient } from 'vite-hub/channels/adapters'
-import { execute } from './executor'
+import { useConnection } from 'vite-hub/connections/server'
 
-const arrayParams = new Set(['historyTypes', 'labelIds', 'metadataHeaders'])
-const booleanParams = new Set(['includeSpamTrash'])
+const gmailApi = 'https://gmail.googleapis.com/gmail/v1/users/me/'
 
-/** ViteHub sends REST query strings; Executor validates repeated params as arrays and flags as booleans. */
-export function toToolQuery(query?: Record<string, unknown>) {
-  if (!query) return query
-  return Object.fromEntries(Object.entries(query).filter(([, value]) => value !== undefined).map(([key, value]) => {
-    if (arrayParams.has(key) && !Array.isArray(value)) return [key, [value]]
-    if (booleanParams.has(key) && typeof value === 'string') return [key, value === 'true']
-    return [key, value]
-  }))
-}
-
-/** Adapt ViteHub's REST requests to the Executor v2 Gmail tools. */
-export const gmailClient: GmailClient = async (request) => {
-  const { executor } = useServerEnv()
-  return execute({
-    url: executor.url,
-    apiKey: executor.apiKey.unseal(),
-    account: executor.account,
-    accessClientId: executor.accessClientId?.unseal(),
-    accessClientSecret: executor.accessClientSecret?.unseal(),
-  }, `
-const segments = input.path.split('/').map(decodeURIComponent)
-const [resource, id, action] = segments
-let tool
-if (resource === 'profile') tool = gmail.getProfile
-else if (resource === 'watch') tool = gmail.watch
-else if (resource === 'history') tool = gmail.history.list
-else if (resource === 'labels') {
-  tool = id ? (input.method === 'GET' ? gmail.labels.get : gmail.labels.patch)
-    : (input.method === 'GET' ? gmail.labels.list : gmail.labels.create)
-}
-else if (resource === 'messages') {
-  tool = action === 'attachments' ? gmail.messages.attachments.get
-    : action === 'modify' ? gmail.messages.modify
-    : action === 'trash' ? gmail.messages.trash
-    : id ? gmail.messages.get : gmail.messages.list
-}
-else if (resource === 'threads' && id) tool = gmail.threads.get
-if (!tool) throw new Error('Unsupported Gmail request: ' + input.method + ' ' + input.path)
-const request = {
-  path: { userId: 'me', ...(id ? { id } : {}), ...(action === 'attachments' ? { messageId: id, id: segments[3] } : {}) },
-  query: input.query,
-  body: input.body,
-}
-try { return await call(tool, request) }
-catch (error) {
-  if (resource !== 'messages' || action || !id || !/output limit|too large/i.test(error.message)) throw error
-  return call(gmail.messages.get, { ...request, query: { format: 'metadata' } })
-}
-`, { ...request, query: toToolQuery(request.query) }, { write: request.method !== 'GET' })
+/**
+ * Sends the Gmail Channel's requests through the `google` Connection (server/connections/google.ts), which adds and
+ * refreshes the access token. The Channel has no `connection` option yet, so this adapts its `client` seam.
+ */
+export const gmailClient: GmailClient = async ({ method, path, query, body }) => {
+  const url = new URL(path.replace(/^\/+/, ''), gmailApi)
+  for (const [name, value] of Object.entries(query ?? {})) {
+    if (value === undefined) continue
+    for (const item of Array.isArray(value) ? value : [value]) url.searchParams.append(name, String(item))
+  }
+  // `fetch` hands back Gmail's own error responses as data, and reports Connection failures (no grant, refresh
+  // rejected, write not allowed) as `error`.
+  const [error, response] = await useConnection('google').fetch(url, {
+    method,
+    ...body && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } },
+  })
+  if (error) throw error
+  const text = await response.text()
+  const json: unknown = text ? JSON.parse(text) : {}
+  if (!response.ok) {
+    const reason = (json as { error?: { message?: string } }).error?.message ?? response.statusText
+    throw Object.assign(new Error(`Gmail ${method} ${url.pathname}: ${response.status} ${reason}`), { status: response.status })
+  }
+  return json
 }
