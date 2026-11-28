@@ -17,13 +17,17 @@
     "test": "node --test test/preview.test.mjs"
   },
   "dependencies": {
+    "@vercel/functions": "^3.12.0",
+    "@vercel/queue": "^0.11.0",
     "@vite-hub/agent": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/agent@73eeef4",
     "@vite-hub/connections": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/connections@73eeef4",
     "@vite-hub/database": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/database@73eeef4",
     "@vite-hub/gateways": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/gateways@73eeef4",
     "@vite-hub/kv": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/kv@73eeef4",
     "@vite-hub/presets": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/presets@73eeef4",
+    "@vite-hub/queue": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/queue@73eeef4",
     "@vite-hub/schedule": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/schedule@73eeef4",
+    "@vite-hub/webhooks": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/webhooks@73eeef4",
     "advocaat": "^0.0.6",
     "drizzle-orm": "1.0.0-rc.6",
     "h3": "2.0.8",

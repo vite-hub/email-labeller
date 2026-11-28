@@ -7,14 +7,14 @@ import type { OperationContributingPlugin } from 'vite-hub/operations'
 
 /**
  * Where the labeller runs:
- * - `cloudflare` (the default): a Worker with KV, D1, Cron Triggers, and Durable Object state.
- * - `vercel`: Vercel Functions with Vercel Cron Jobs, and the Gmail Channel's state and the Database in one remote
- *   libSQL database, such as Turso.
- * - `node`: one Node process, as in the Docker image: KV, Agent state, and the Database in files under `.data/`, and the
- *   Schedules on a timer inside the process.
+ * - `cloudflare` (the default): a Worker with KV, D1, Cron Triggers, Cloudflare Queues, and Durable Object state.
+ * - `vercel`: Vercel Functions with Vercel Cron Jobs and Vercel Queues, and the Gmail Channel's state and the Database in
+ *   one remote libSQL database, such as Turso.
+ * - `node`: one Node process, as in the Docker image: KV, Agent state, the Queue, and the Database in files under
+ *   `.data/`, and the Schedules on a timer inside the process.
  *
- * The Database holds the `google` Connection's encrypted grant and its activity. Connections create their tables when
- * they first open the Database, so there are no migrations to run.
+ * The Database holds the `google` Connection's encrypted grant and its activity, which Connections create on first use,
+ * and the Webhooks deliveries table, which the migration in server/databases/default/migrations creates.
  */
 const hosts = ['cloudflare', 'vercel', 'node'] as const
 const host = process.env.LABELLER_HOST || 'cloudflare'
@@ -31,6 +31,8 @@ const hostOptions = {
     // D1 as the `DB` binding.
     database: { driver: 'cloudflare', databaseName: 'email-labeller', databaseId: deployment.CLOUDFLARE_D1_DATABASE_ID },
     agent: true,
+    // Webhooks sends each delivery through a Cloudflare Queue, `email-labeller-queue--<hex of vitehub-webhooks>`.
+    queue: true,
   },
   vercel: {
     // A function's filesystem doesn't last, so the Gmail cursor and mailbox lock go to libSQL, such as Turso:
@@ -43,6 +45,8 @@ const hostOptions = {
         authToken: env({ secret: true, source: env.source('VITEHUB_AGENT_STATE_AUTH_TOKEN') }),
       },
     },
+    // Vercel Queues, through @vercel/queue.
+    queue: true,
   },
   node: {
     trustProxy: true,
@@ -52,8 +56,10 @@ const hostOptions = {
     kv: { driver: 'fs-lite', base: '.data/kv' },
     // The Gmail Channel keeps its history cursor and mailbox lock in libSQL (VITEHUB_AGENT_STATE_URL).
     agent: { providers: { state: { driver: 'libsql', url: process.env.VITEHUB_AGENT_STATE_URL || 'file:.data/agent-state.db' } } },
-    // A SQLite file on the `.data/` volume.
-    database: { connection: { url: 'file:.data/database.db' } },
+    // A SQLite file on the `.data/` volume. The server applies pending migrations when it starts.
+    database: { connection: { url: 'file:.data/database.db' }, migrateOnStart: true },
+    // Queue jobs on the same volume, run inside the process.
+    queue: { driver: 'local', base: '.data/queue' },
   },
 } as const
 
