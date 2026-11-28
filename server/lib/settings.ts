@@ -4,6 +4,7 @@ const boolean = (fallback: 'true' | 'false') => v.pipe(v.optional(v.picklist(['t
 
 // Workers exposes bindings through process.env with nodejs_compat and this app's compatibility date.
 export const settings = v.parse(v.object({
+  LABELLER_GATEWAY: v.optional(v.picklist(['typesafe', 'vercel', 'cloudflare']), 'typesafe'),
   LABELLER_DRY_RUN: boolean('true'),
   LABELLER_TRASH_ENABLED: boolean('false'),
   LABELLER_CLEANUP_ENABLED: boolean('false'),

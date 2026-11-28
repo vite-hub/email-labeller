@@ -1,6 +1,6 @@
 # Email labeller
 
-Labels Maxi's Gmail on a Cloudflare Worker at https://email-labeller.onmax.me. The same app also builds as a Docker image (`LABELLER_HOST=node`). Rules run first and Jev (`typesafe-ai/jev` through Vercel AI Gateway) labels the rest. Production runs live, with trash and cleanup enabled.
+Labels Maxi's Gmail on a Cloudflare Worker at https://email-labeller.onmax.me. The same app also builds for Vercel (`LABELLER_HOST=vercel`) and as a Docker image (`LABELLER_HOST=node`). It calls the Gmail API with Maxi's Google OAuth client and refresh token (`GMAIL_*`). Rules run first and Jev labels the rest, through the gateway in `LABELLER_GATEWAY` (production: `vercel`, `typesafe-ai/jev` on Vercel AI Gateway). Production runs live, with trash and cleanup enabled.
 
 ## Rules
 
@@ -11,9 +11,9 @@ Labels Maxi's Gmail on a Cloudflare Worker at https://email-labeller.onmax.me. T
 ## Access
 
 - `.env` (gitignored) has the production settings and `VITEHUB_SECRET`, the bearer token for `/api/*`.
-- Executor (`tools.gmail.gmail.users.*`) gives direct Gmail access, but only for reads.
+- Executor (`tools.gmail.gmail.users.*`) gives agents direct Gmail access, but only for reads. The app itself doesn't use Executor.
 - Cloudflare (Executor `tools.cloudflare`) manages Worker secrets. Secret values can't be read back. To rotate the token, set a new `VITEHUB_SECRET` on the Worker, then update `.env`.
-- Cloudflare Workers Builds deploys every push to `main` with `pnpm build && pnpm typecheck`, then `pnpm run deploy`. It doesn't read `.env`: its settings are the build variables under Settings → Builds on the `email-labeller` Worker. When you add or rename a setting in `nitro.config.ts`, change it there too. `scripts/deploy.mjs` refuses a build without `EXECUTOR_URL` or `EXECUTOR_GMAIL_ACCOUNT`. The GitHub Actions deploy is skipped (`DEPLOY_ENABLED` is off).
+- Cloudflare Workers Builds deploys every push to `main` with `pnpm build && pnpm typecheck`, then `pnpm run deploy`. It doesn't read `.env`: its settings are the build variables under Settings → Builds on the `email-labeller` Worker. When you add or rename a setting in `nitro.config.ts`, change it there too. `scripts/deploy.mjs` refuses a build without `GMAIL_CLIENT_ID`. The GitHub Actions deploy is skipped (`DEPLOY_ENABLED` is off).
 - To deploy by hand, run `pnpm build && pnpm run deploy` after loading `.env`. `wrangler versions upload --config .output/server/wrangler.json` checks Worker startup without going live.
 - After upgrading ViteHub, check Worker startup with `wrangler versions upload`. ViteHub keeps the Console journal in memory on Workers, and if that fallback regresses, startup fails because libsql rejects `file:` URLs.
 
