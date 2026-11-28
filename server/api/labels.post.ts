@@ -1,16 +1,10 @@
 import { defineEventHandler, readValidatedBody } from 'h3'
 import * as v from 'valibot'
-import { gmail, syncGmailChannel } from 'vite-hub/channels/adapters'
 import { requireServiceToken } from 'vite-hub/env'
-import config from '../../labeller.config'
-
-const schema = v.object({
-  apply: v.optional(v.boolean(), false),
-  hideUnmanaged: v.optional(v.boolean(), false),
-})
+import { labels } from '../lib/admin'
+import { labelsInput } from '../lib/inputs'
 
 export default defineEventHandler(async (event) => {
   requireServiceToken(event, 'VITEHUB_SECRET')
-  const { apply, hideUnmanaged } = await readValidatedBody(event, body => v.parse(schema, body ?? {}))
-  return syncGmailChannel(gmail({ labels: config.labels, hideUnmanagedLabels: hideUnmanaged }), { apply })
+  return labels(await readValidatedBody(event, body => v.parse(labelsInput, body ?? {})))
 })

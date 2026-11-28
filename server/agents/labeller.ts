@@ -2,6 +2,7 @@ import { defineAgent } from 'vite-hub/agent'
 import { cloudflare, typesafe, vercel } from 'vite-hub/gateways'
 import { labeller } from 'vite-hub/presets/labeller'
 import config from '../../labeller.config'
+import { gmailClient } from '../lib/gmail'
 import { settings } from '../lib/settings'
 
 // The AI gateway Jev runs through, from LABELLER_GATEWAY. Each reads its own keys when it sends a request.
@@ -25,6 +26,8 @@ const agent = defineAgent({
     trashEnabled: settings.LABELLER_TRASH_ENABLED,
     minConfidence: settings.LABELLER_MIN_CONFIDENCE,
     maxAttempts: 3,
+    // Gmail calls go through the `google` Connection (server/connections/google.ts).
+    client: gmailClient,
   },
   driver: { gateway: gateways[settings.LABELLER_GATEWAY]() },
 })
