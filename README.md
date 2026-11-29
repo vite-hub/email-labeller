@@ -33,7 +33,7 @@ This path deploys to Cloudflare Workers, the main host. You need Node.js 24.15+,
    cp .env.example .env
    ```
 
-2. **Create a Google Cloud OAuth client.** In the [Google Cloud console](https://console.cloud.google.com), create or pick a project and enable the **Gmail API**. Under Google Auth Platform → **OAuth consent screen**, choose **External** unless it is already published, add the `https://www.googleapis.com/auth/gmail.modify` scope, and **publish** the app. You don't need test users once published; in Testing, Google expires refresh tokens after seven days. Under **Clients**, create a **Web application** client with the redirect URI `https://<your-domain>/_vitehub/connections/callback`, plus `http://127.0.0.1:4799/callback` if you also connect locally.
+2. **Create a Google Cloud OAuth client.** In the [Google Cloud console](https://console.cloud.google.com), create or pick a project and enable the **Gmail API**. Under Google Auth Platform → **OAuth consent screen**, an already published screen works as is. Otherwise choose **External**, add the `https://www.googleapis.com/auth/gmail.modify` scope, and **publish** the app. Skip test users: in Testing, Google expires refresh tokens after seven days. Under **Clients**, create a **Web application** client with the redirect URI `https://<your-domain>/_vitehub/connections/callback`, plus `http://127.0.0.1:4799/callback` if you also connect locally.
 
 3. **Fill in `.env`.** Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `TYPESAFE_API_KEY`, a generated `VITEHUB_CONNECTIONS_KEY`, and a generated `VITEHUB_SECRET`. Keep a copy of `VITEHUB_CONNECTIONS_KEY`, because a new key means connecting Google again. Generator commands and all options are in [`.env.example`](./.env.example).
 
