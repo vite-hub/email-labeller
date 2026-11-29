@@ -16,8 +16,8 @@ if (!config.d1_databases?.some(database => database.binding === 'DB' && database
   throw new Error('Set CLOUDFLARE_D1_DATABASE_ID, then rebuild before deploying')
 }
 
-function wrangler(args, options = {}) {
-  const result = spawnSync('pnpm', ['exec', 'wrangler', ...args], { stdio: 'inherit', ...options })
+function wrangler(args) {
+  const result = spawnSync('pnpm', ['exec', 'wrangler', ...args], { stdio: 'inherit' })
   if (result.error) throw result.error
   return result
 }
@@ -25,8 +25,8 @@ function wrangler(args, options = {}) {
 // Webhooks sends each delivery through a Cloudflare Queue, and `wrangler deploy` fails on a producer whose Queue
 // doesn't exist.
 for (const { queue } of config.queues?.producers ?? []) {
-  if (wrangler(['queues', 'info', queue, '--config', configPath], { stdio: 'ignore' }).status !== 0) {
-    throw new Error(`The Cloudflare Queue ${queue} does not exist. Create it with \`pnpm exec wrangler queues create ${queue}\` or \`pnpm vitehub provision run --host cloudflare\`, then deploy again`)
+  if (wrangler(['queues', 'info', queue, '--config', configPath]).status !== 0) {
+    throw new Error(`Could not verify the Cloudflare Queue ${queue}. See the Wrangler diagnostic above.`)
   }
 }
 // The Webhooks deliveries table, from server/databases/default/migrations. Applied migrations are skipped.

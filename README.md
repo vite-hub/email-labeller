@@ -136,7 +136,7 @@ pnpm run deploy
 
 Then connect Google from the [Console](#console). Until you do, `/api/health` reports the failed syncs. The first Channel poll saves Gmail's current position and labels only mail that arrives after it. Use [backfill](#admin-api) for older mail.
 
-The build copies the other settings from `.env` into the Worker config, so rebuild and redeploy after changing them. Secrets stay on the Worker across deploys. `pnpm run deploy` refuses a build without `GOOGLE_CLIENT_ID` or the D1 database, and stops when the Queue doesn't exist. It applies pending D1 migrations before it deploys.
+The build copies the other settings from `.env` into the Worker config, so rebuild and redeploy after changing them. Secrets stay on the Worker across deploys. `pnpm run deploy` refuses a build without `GOOGLE_CLIENT_ID` or the D1 database. It checks the Queue with Wrangler and applies pending D1 migrations before it deploys.
 
 To deploy every push to `main`, connect the repository in **Workers Builds** with the build command `pnpm build` and the deploy command `pnpm run deploy`, and add the non-secret settings from `.env` as build variables. Or deploy from GitHub Actions: add them as repository variables, a `CLOUDFLARE_API_TOKEN` secret, and the variable `DEPLOY_ENABLED=true`. Unset `LABELLER_*` variables fall back to their safe defaults, so set `LABELLER_DRY_RUN=false` there too.
 
@@ -148,7 +148,7 @@ On Vercel, the labeller runs as Vercel Functions, the two Schedules are Vercel C
 2. Create a Vercel project from your copy of the repository. Set the build command to `LABELLER_HOST=vercel pnpm build`, or add `LABELLER_HOST=vercel` as an environment variable.
 3. Add the environment variables from `.env`, plus `VITEHUB_AGENT_STATE_URL` and `VITEHUB_AGENT_STATE_AUTH_TOKEN` for the database, and `CRON_SECRET` (`openssl rand -hex 32`), which Vercel sends to the Schedules. Leave out the `CLOUDFLARE_*` build settings.
 4. Enable Vercel Queues on the project, which [Webhooks](#webhooks) sends through.
-5. Create the Webhooks deliveries table: run `pnpm vitehub database migrate` with `VITEHUB_AGENT_STATE_URL` and `VITEHUB_AGENT_STATE_AUTH_TOKEN` set.
+5. Create the Webhooks deliveries table: run `LABELLER_HOST=vercel pnpm vitehub database migrate` with `VITEHUB_AGENT_STATE_URL` and `VITEHUB_AGENT_STATE_AUTH_TOKEN` set.
 6. Deploy, then connect Google from the [Console](#console).
 
 The five-minute poll needs **Vercel Pro**: Hobby runs a cron job at most once a day and refuses the deployment. On Hobby, turn on [instant delivery](#instant-delivery) and change the poll's `cron` in [`server/schedules/gmail.ts`](./server/schedules/gmail.ts) to once a day, such as `'30 4 * * *'`. That daily poll then renews the Gmail watch and picks up missed pushes.
@@ -204,7 +204,7 @@ To post into Slack, use a Slack incoming webhook URL. For Discord, add `/slack` 
 Before deploying:
 
 - **Cloudflare:** create the Queue with `pnpm vitehub provision run --host cloudflare`, or `pnpm exec wrangler queues create email-labeller-queue--766974656875622d776562686f6f6b73` (the name is `queues.producers` in `.output/server/wrangler.json`). `pnpm run deploy` applies the D1 migration. Set the variables as Worker secrets: `pnpm exec wrangler secret put LABELLER_WEBHOOK_URL --config .output/server/wrangler.json`, and the same for the other three.
-- **Vercel:** enable Vercel Queues on the project, run `pnpm vitehub database migrate` with `VITEHUB_AGENT_STATE_URL` and `VITEHUB_AGENT_STATE_AUTH_TOKEN` set, and add the variables to the project's environment.
+- **Vercel:** enable Vercel Queues on the project, run `LABELLER_HOST=vercel pnpm vitehub database migrate` with `VITEHUB_AGENT_STATE_URL` and `VITEHUB_AGENT_STATE_AUTH_TOKEN` set, and add the variables to the project's environment.
 - **Docker:** add the variables to `.env`. The server applies the migration to its SQLite file when it starts, and keeps the Queue in `/app/.data`.
 
 `pnpm vitehub webhooks` lists the webhooks and their deliveries, sends a test delivery, and sends a waiting alert now. Delivery bodies stay in the app's Database.

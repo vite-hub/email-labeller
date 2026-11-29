@@ -66,9 +66,9 @@ export function mailLabelled(message: { id: string, threadId: string }, effect: 
 }
 
 /** The `cleanup.completed` body, or `undefined` when the run trashed nothing. */
-export function cleanupCompleted(result: CleanupLabellerResult): CleanupCompleted | undefined {
+export function cleanupCompleted(result: CleanupLabellerResult, confirmed: readonly number[]): CleanupCompleted | undefined {
   if (!result.applied) return
-  const rules = result.rules.filter(rule => rule.messageIds.length).map(rule => ({ rule: rule.rule, trashed: rule.messageIds.length }))
+  const rules = result.rules.map(({ rule }, index) => ({ rule, trashed: confirmed[index] ?? 0 })).filter(rule => rule.trashed > 0)
   const trashed = rules.reduce((sum, rule) => sum + rule.trashed, 0)
   if (!trashed) return
   return {

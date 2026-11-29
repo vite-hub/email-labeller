@@ -25,6 +25,9 @@ const hooks = []
 const secrets = { mail: 'fixture-mail-webhook-secret', alerts: 'fixture-alerts-webhook-secret' }
 // While true, Gmail answers 500 to the history the poll Schedule reads.
 let historyFails = false
+let historyIncludesJev = false
+let cleanupSucceeds = false
+const privateExcerpt = 'Fixture email: private dinner plans'
 const labels = [{ id: 'INBOX', name: 'INBOX', type: 'system' }, { id: 'CATEGORY_PROMOTIONS', name: 'CATEGORY_PROMOTIONS', type: 'system' }]
 const fixtures = [
   ['bot', 'notifications@github.com', 'Re: issue', { 'X-GitHub-Sender': 'renovate[bot]' }],
@@ -33,26 +36,28 @@ const fixtures = [
   ['staged', 'support@npmjs.com', 'Successfully staged package', {}],
   ['promotions', 'offers@example.com', 'Offer', {}],
 ]
-const toMessage = ([id, from, subject, headers]) => ({
+const toMessage = ([id, from, subject, headers], text = 'Fixture email') => ({
   id, threadId: id, internalDate: '1793900000000', labelIds: id === 'promotions' ? ['INBOX', 'CATEGORY_PROMOTIONS'] : ['INBOX'],
-  snippet: 'Fixture email', payload: { mimeType: 'text/plain', body: { data: Buffer.from('Fixture email').toString('base64url') },
+  snippet: text, payload: { mimeType: 'text/plain', body: { data: Buffer.from(text).toString('base64url') },
     headers: Object.entries({ From: from, Subject: subject, ...headers }).map(([name, value]) => ({ name, value })) },
 })
-const messages = fixtures.map(toMessage)
-// No rule matches this one, so Jev labels it. Only `ids` backfills read it.
-const unmatched = toMessage(['jev', 'friend@example.com', 'Dinner on Friday?', {}])
+const messages = fixtures.map(fixture => toMessage(fixture))
+// No rule matches this one, so Jev sees it on an ID backfill or when history includes it.
+const unmatched = toMessage(['jev', 'friend@example.com', 'Dinner on Friday?', {}], privateExcerpt)
 
 /** Gmail REST API, `users/me/<path>`: one handler per method and resource. */
-function gmail(method, path, body) {
+function gmail(method, path, body, query) {
   const [resource, id, action] = path.split('/').map(decodeURIComponent)
   const message = id && [...messages, unmatched].find(candidate => candidate.id === id)
   const route = `${method} ${resource}${id ? '/:id' : ''}${action ? `/${action}` : ''}`
   calls.push(route)
   switch (route) {
-    case 'GET profile': return { emailAddress: 'fixture@example.com', historyId: '1' }
+    case 'GET profile': return { emailAddress: 'fixture@example.com', historyId: historyIncludesJev ? '3' : '1' }
     case 'GET history':
-      if (historyFails) throw new Error('Fixture Gmail history outage')
-      return { historyId: '2', history: [] }
+      if (historyFails) throw new Error(privateExcerpt)
+      return historyIncludesJev
+        ? { historyId: '3', history: [{ messagesAdded: [{ message: { id: 'jev' } }] }] }
+        : { historyId: '2', history: [] }
     case 'GET labels': return { labels }
     case 'GET labels/:id': return labels.find(label => label.id === id)
     case 'POST labels': {
@@ -60,7 +65,11 @@ function gmail(method, path, body) {
       labels.push(label)
       return label
     }
-    case 'GET messages': return { messages: messages.map(({ id }) => ({ id })) }
+    case 'GET messages': {
+      if (query?.startsWith('label:"Promotions" older_than:')) return { messages: [{ id: 'promotions' }, { id: 'missing' }] }
+      if (query?.startsWith('label:"Security" older_than:')) return { messages: [{ id: 'missing' }] }
+      return { messages: messages.map(({ id }) => ({ id })) }
+    }
     case 'GET messages/:id': return message
     case 'POST messages/:id/modify':
       writes.push(['modify', id, body.addLabelIds?.map(labelId => labels.find(label => label.id === labelId)?.name)])
@@ -116,12 +125,17 @@ before(async () => {
       }
       if (url.pathname.startsWith('/typesafe/')) {
         jevRequests.push({ path: url.pathname.slice('/typesafe'.length), authorization: request.headers.authorization })
-        return reply(401, { error: { message: 'Fixture TypeSafe refuses every question' } })
+        return reply(400, { error: { message: privateExcerpt } })
       }
       const prefix = '/gmail/gmail/v1/users/me/'
       if (!url.pathname.startsWith(prefix)) return reply(404, { error: { message: `Unknown fixture path ${url.pathname}` } })
       if (request.headers.authorization !== `Bearer ${accessToken}`) return reply(401, { error: { message: 'Missing access token' } })
-      reply(200, gmail(request.method, url.pathname.slice(prefix.length), body ? JSON.parse(body) : undefined))
+      const path = url.pathname.slice(prefix.length)
+      if (request.method === 'POST' && (path === 'messages/missing/trash' || (path === 'messages/promotions/trash' && !cleanupSucceeds))) {
+        calls.push('POST messages/:id/trash')
+        return reply(404, { error: { message: 'Message no longer exists' } })
+      }
+      reply(200, gmail(request.method, path, body ? JSON.parse(body) : undefined, url.searchParams.get('q')))
     } catch (error) { reply(500, { error: { message: String(error) } }) }
   })
   server.listen(0, '127.0.0.1')
@@ -153,7 +167,7 @@ export default worker
   delete config.routes
   delete config.account_id
   config.vars = { GOOGLE_CLIENT_ID: oauth.clientId, VITEHUB_CONSOLE_KEY_TEST: consolePublicKey,
-    LABELLER_DRY_RUN: 'false', LABELLER_TRASH_ENABLED: 'true', LABELLER_CLEANUP_ENABLED: 'false' }
+    LABELLER_DRY_RUN: 'false', LABELLER_TRASH_ENABLED: 'true', LABELLER_CLEANUP_ENABLED: 'true' }
   // A build without CLOUDFLARE_D1_DATABASE_ID has no `DB` binding. Local D1 takes any ID.
   if (!config.d1_databases?.some(database => database.binding === 'DB')) {
     config.d1_databases = [...config.d1_databases ?? [], { binding: 'DB', database_name: 'email-labeller', database_id: '00000000-0000-0000-0000-000000000000' }]
@@ -279,14 +293,16 @@ test('previews send no webhook', async () => {
   assert.equal(hooks.length, 0, JSON.stringify(hooks))
 })
 
-test('disabled cleanup returns the upstream preview without trashing messages', async () => {
+test('cleanup sends nothing when all trash requests return 404', async () => {
   const { cleanup } = await api('cleanup', {})
-  assert.equal(cleanup.applied, false)
+  assert.equal(cleanup.applied, true)
   assert.deepEqual(cleanup.rules.map(({ rule, query }) => [rule, query]), [
     ['promotions', 'label:"Promotions" older_than:14d -is:starred -in:trash'],
     ['security', 'label:"Security" older_than:30d -is:starred -in:trash'],
   ])
-  assert.equal(calls.includes('POST messages/:id/trash'), false)
+  assert.equal(calls.filter(route => route === 'POST messages/:id/trash').length, 3)
+  assert.deepEqual(await rpc('webhooks.deliveries', { webhook: 'mail' }), [])
+  assert.equal(hooks.length, 0)
 })
 
 test('health reads Channel state and keeps errors and message IDs private', async () => {
@@ -333,6 +349,32 @@ test('without LABELLER_GATEWAY, Jev runs on TypeSafe directly with TYPESAFE_API_
   assert.ok(jevRequests.every(({ authorization }) => authorization?.includes(typesafeKey)), JSON.stringify(jevRequests))
 })
 
+test('cleanup counts confirmed trash writes, not missing search matches', async () => {
+  cleanupSucceeds = true
+  await api('cleanup', {})
+  assert.deepEqual(await receivedHook('cleanup.completed'), {
+    event: 'cleanup.completed', trashed: 1, rules: [{ rule: 'promotions', trashed: 1 }],
+    text: 'Cleanup moved 1 message to Trash: promotions 1.',
+  })
+})
+
+async function flushAlert(event) {
+  const deadline = Date.now() + 30_000
+  let pending
+  while (!(pending = (await rpc('webhooks.pending', { webhook: 'alerts' })).find(delivery => delivery.event === event))) {
+    assert.ok(Date.now() < deadline, `No ${event} delivery within 30 seconds\n${logs}`)
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  const { body } = await rpc('webhooks.get', { id: pending.id })
+  assert.ok(body, `No stored body for ${event}`)
+  assert.equal(JSON.stringify(body).includes(privateExcerpt), false)
+  await rpc('webhooks.flush', { id: pending.id })
+  const alert = await receivedHook(event)
+  assert.equal(JSON.stringify(alert).includes(privateExcerpt), false)
+  assert.equal(typeof alert.text, 'string')
+  return alert
+}
+
 test('a failing poll Schedule sends a signed schedule.failed alert', async () => {
   historyFails = true
   try {
@@ -340,19 +382,21 @@ test('a failing poll Schedule sends a signed schedule.failed alert', async () =>
     // The handler throws, so Wrangler answers 500.
     const fired = await fetch(`${base}/cdn-cgi/handler/scheduled?cron=${encodeURIComponent('*/5 * * * *')}`)
     assert.equal(fired.status, 500, logs)
-    // The alerts webhook waits a minute for more failures. Deliver the pending alert now instead.
-    const deadline = Date.now() + 30_000
-    let pending
-    while (!(pending = (await rpc('webhooks.pending', { webhook: 'alerts' })).find(delivery => delivery.event === 'schedule.failed'))) {
-      assert.ok(Date.now() < deadline, `No schedule.failed delivery within 30 seconds\n${logs}`)
-      await new Promise(resolve => setTimeout(resolve, 100))
-    }
-    await rpc('webhooks.flush', { id: pending.id })
-    const alert = await receivedHook('schedule.failed')
+    const alert = await flushAlert('schedule.failed')
     assert.equal(alert.event, 'schedule.failed')
     assert.equal(alert.schedule, 'gmail')
-    assert.match(alert.error.message, /500/)
-    assert.equal(typeof alert.text, 'string')
+    assert.equal(alert.error.message, 'Gmail poll failed (HTTP 500)')
   }
   finally { historyFails = false }
+})
+
+test('a failed live invocation sends a signed alert without the classifier error', async () => {
+  historyIncludesJev = true
+  const previousRequests = jevRequests.length
+  await fetch(`${base}/cdn-cgi/handler/scheduled?cron=${encodeURIComponent('*/5 * * * *')}`)
+  assert.ok(jevRequests.length > previousRequests, logs)
+  const alert = await flushAlert('invocation.failed')
+  assert.equal(alert.event, 'invocation.failed')
+  assert.equal(alert.agent, 'labeller')
+  assert.equal(alert.error.message, 'Labeller invocation failed')
 })

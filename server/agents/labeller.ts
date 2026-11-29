@@ -31,6 +31,10 @@ const agent = defineAgent({
   extends: labeller,
   runtime: false,
   messages: { transcripts: false },
+  invocations: {
+    store: 'database',
+    redactError: () => ({ message: 'Labeller invocation failed' }),
+  },
   options,
   driver: { gateway: gateways[settings.LABELLER_GATEWAY]() },
   hooks: {
