@@ -1,8 +1,22 @@
 import { defaultAgentInvocationsDatabase } from '@vite-hub/agent/internal/default-invocations-core'
 import { resolveDefaultAgentInvocations } from '@vite-hub/agent/invocations/app'
 import { createDatabaseAgentInvocationStore } from '@vite-hub/agent/invocations/database'
+import { usageNode } from '@vite-hub/agent/usage'
 import { defineAgentInvocations, type AgentInvocationStore } from 'vite-hub/agent/server'
 import { safeFailure } from './failures.ts'
+
+declare const __LABELLER_VERCEL__: boolean
+
+function tokenUsage(value: unknown) {
+  const totals = usageNode(value, false)
+  if (!totals) return
+  const { inputTokens, outputTokens, totalTokens, cachedInputTokens, cacheWriteTokens, reasoningTokens } = totals
+  return { usage: {
+    inputTokens, outputTokens, totalTokens,
+    inputTokenDetails: { cacheReadTokens: cachedInputTokens, cacheWriteTokens },
+    outputTokenDetails: { reasoningTokens },
+  } }
+}
 
 export function labellerInvocations() {
   return defineAgentInvocations({
@@ -12,8 +26,10 @@ export function labellerInvocations() {
     redact: ({ attributes, ...observation }) => {
       const metadata = Object.fromEntries(Object.entries(attributes ?? {}).filter(([key, value]) => (
         key === 'result.status' && (value === 'completed' || value === 'failed' || value === 'cancelled')
-        || key.startsWith('usage.') && typeof value === 'number'
+        || key.startsWith('usage.') && typeof value === 'number' && Number.isFinite(value)
       )))
+      const usage = observation.name === 'agent.invocation.finish' && tokenUsage(attributes?.['usage.record'])
+      if (usage) metadata['usage.record'] = usage
       return { ...observation, attributes: metadata }
     },
     store: journalStore(),
@@ -45,9 +61,12 @@ function journalStore(): AgentInvocationStore {
 }
 
 async function selectStore() {
+  const vercel = typeof __LABELLER_VERCEL__ !== 'undefined' && __LABELLER_VERCEL__
+  if (vercel && !process.env.VITEHUB_AGENT_INVOCATIONS_DATABASE_URL?.trim()) return createDatabaseAgentInvocationStore()
+
   const journal = resolveDefaultAgentInvocations()
   const database = journal && defaultAgentInvocationsDatabase(journal)
-  if (database?.driver === 'libsql' && (!process.env.VERCEL || process.env.VITEHUB_AGENT_INVOCATIONS_DATABASE_URL?.trim())) {
+  if (database?.driver === 'libsql') {
     const { createLibsqlAgentInvocationStore } = await import('@vite-hub/agent/invocations')
     return createLibsqlAgentInvocationStore({ client: await database.open(), maxAge: false, maxRecords: false })
   }

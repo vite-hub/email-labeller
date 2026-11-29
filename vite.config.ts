@@ -91,7 +91,7 @@ export default defineConfig({
       workflow: false,
       ...hostOptions[host as typeof hosts[number]],
     }),
-    nitro() as never,
+    nitro({ replace: { __LABELLER_VERCEL__: JSON.stringify(host === 'vercel') } }) as never,
     labellerOperations,
   ],
 })
