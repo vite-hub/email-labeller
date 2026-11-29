@@ -139,7 +139,7 @@ pnpm run deploy
 
 Then connect Google from the [Console](#console). Until you do, `/api/health` reports failed syncs. The first Channel poll saves Gmail's current position and labels only mail that arrives after it. Use [backfill](#admin-api) for older mail.
 
-The build copies the non-secret settings from `.env` into the Worker config, so rebuild and redeploy after changing them. Secrets stay on the Worker across deploys. Running `wrangler secret put` deploys the Worker's current code again; setting a secret is a deploy. `pnpm run deploy` refuses a build without `GOOGLE_CLIENT_ID` or the D1 database, stops when the Queue doesn't exist or Wrangler can't check it, and applies pending D1 migrations before deploying.
+The build copies the non-secret settings from `.env` into the Worker config, so rebuild and redeploy after changing them. Secrets stay on the Worker across deploys. Each `wrangler secret put` also redeploys the Worker's current code. `pnpm run deploy` refuses a build without `GOOGLE_CLIENT_ID` or the D1 database, stops when the Queue doesn't exist or Wrangler can't check it, and applies pending D1 migrations before deploying.
 
 To deploy every push to `main`, connect the repository in **Workers Builds** with the build command `pnpm build && pnpm typecheck` and the deploy command `pnpm run deploy`. Build variables are separate from `.env`, so add the non-secret settings under **Settings → Builds** and update them whenever you add or rename a setting. To deploy from GitHub Actions instead, add them as repository variables, a `CLOUDFLARE_API_TOKEN` secret, and `DEPLOY_ENABLED=true`. Unset `LABELLER_*` variables fall back to their safe defaults, so set `LABELLER_DRY_RUN=false` there too.
 
@@ -160,7 +160,7 @@ The five-minute poll needs **Vercel Pro**, because Hobby runs a cron job at most
 
 The image runs the labeller as one Node process. The Gmail cursor and lock, KV, the Database with the Connection, the separate Invocation journal (`VITEHUB_AGENT_INVOCATIONS_DATABASE_URL`, `file:.data/agent-invocations.sqlite` by default), and the Webhooks Queue live in `/app/.data`. The Schedules run on a timer inside the process. The server applies the Database migration when it starts, and any existing Invocation journal stays in place. Fill in `.env`, skipping the Cloudflare settings at the end, run `docker compose up -d`, and connect Google from the [Console](#console).
 
-Compose pulls `ghcr.io/vite-hub/email-labeller`, binds port 3000 to localhost, and keeps `/app/.data` in the `labeller-data` volume. That image uses this repository's `labeller.config.ts` and has no origin, so the Console can't call it. Build your own with `docker compose up -d --build` after setting `LABELLER_PUBLIC_URL` in `.env` to pick up your labels and rules too. Put a reverse proxy such as Caddy in front of it for HTTPS, which instant delivery and the Console require. Run one container per mailbox, because `/app/.data` belongs to one process.
+Compose pulls `ghcr.io/vite-hub/email-labeller`, binds port 3000 to localhost, and keeps `/app/.data` in the `labeller-data` volume. That image uses this repository's `labeller.config.ts` and has no origin, so the Console can't call it. Build your own with `docker compose up -d --build` after setting `LABELLER_PUBLIC_URL` in `.env`. Your build also picks up your labels and rules. Put a reverse proxy such as Caddy in front of it for HTTPS, which instant delivery and the Console require. Run one container per mailbox, because `/app/.data` belongs to one process.
 
 ### Instant delivery
 
