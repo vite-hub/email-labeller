@@ -71,9 +71,14 @@ The five-minute poll needs **Vercel Pro**, because Hobby runs a cron job at most
 
 ## Docker
 
-The image runs one Node process, applies pending Database migrations on startup, and leaves any existing Invocation journal in place. Fill in `.env`, skipping the Cloudflare settings at the end, run `docker compose up -d`, and connect Google from the [Console](./admin.md#console).
+The image runs one Node process, applies pending Database migrations on startup, and leaves any existing Invocation journal in place. [`compose.yaml`](../compose.yaml) pulls `ghcr.io/vite-hub/email-labeller`, binds port 3000 to localhost, and keeps `/app/.data` in the `labeller-data` volume. That prebuilt image uses this repository's `labeller.config.ts` and has no origin, so the Console can't call it.
 
-[`compose.yaml`](../compose.yaml) pulls `ghcr.io/vite-hub/email-labeller`, binds port 3000 to localhost, and keeps `/app/.data` in the `labeller-data` volume. That image uses this repository's `labeller.config.ts` and has no origin, so the Console can't call it. Build your own with `docker compose up -d --build` after setting `LABELLER_PUBLIC_URL` in `.env` so your build picks up your labels, rules, and origin. Put a reverse proxy such as Caddy in front of it for HTTPS, which instant delivery and the Console require. Run one container per mailbox, because `/app/.data` belongs to one process.
+1. Fill in `.env`, skipping the Cloudflare settings at the end, and set `LABELLER_PUBLIC_URL` to your HTTPS origin.
+2. Build and start your own image with `docker compose up -d --build` (or `docker compose up -d` only if you don't need your own config or the Console).
+3. Put a reverse proxy such as Caddy in front of port 3000 for HTTPS, which instant delivery and the Console require.
+4. Connect Google from the [Console](./admin.md#console).
+
+Run one container per mailbox, because `/app/.data` belongs to one process.
 
 ## Instant delivery
 
@@ -87,11 +92,11 @@ The labeller starts the Gmail watch on its next poll and renews it before it exp
 
 ## Upgrading an existing deployment
 
-1. Rename `PUBSUB_AUDIENCE` and `PUBSUB_SERVICE_ACCOUNT` to `GMAIL_PUBSUB_AUDIENCE` and `GMAIL_PUBSUB_SERVICE_ACCOUNT`, in `.env` and in Workers Builds if you use it.
-2. Remove the old `EXECUTOR_*` and `CF_ACCESS_*` settings and the `LABELLER_ADMIN_TOKEN` secret. Use `VITEHUB_SECRET` for `/api/*`.
-3. Set `GOOGLE_CLIENT_ID` as a non-secret variable, and set `GOOGLE_CLIENT_SECRET` and `VITEHUB_CONNECTIONS_KEY` as secrets. If you keep using `AI_GATEWAY_API_KEY`, set `LABELLER_GATEWAY=vercel`.
-4. On Cloudflare, create the D1 database, set `CLOUDFLARE_D1_DATABASE_ID`, and create the Webhooks Queue as in [Cloudflare Workers](#cloudflare-workers).
-5. Deploy, then connect Google in the [Console](./admin.md#console).
+1. Rename `PUBSUB_AUDIENCE` and `PUBSUB_SERVICE_ACCOUNT` to `GMAIL_PUBSUB_AUDIENCE` and `GMAIL_PUBSUB_SERVICE_ACCOUNT`, in `.env`, Workers Builds, or GitHub repository variables if you deploy through GitHub Actions.
+2. Set `GOOGLE_CLIENT_ID` as a non-secret variable, and set `GOOGLE_CLIENT_SECRET` and `VITEHUB_CONNECTIONS_KEY` as secrets. If you keep using `AI_GATEWAY_API_KEY`, set `LABELLER_GATEWAY=vercel`.
+3. On Cloudflare, create the D1 database, set `CLOUDFLARE_D1_DATABASE_ID`, and create the Webhooks Queue as in [Cloudflare Workers](#cloudflare-workers). On Vercel, enable Vercel Queues and run the libSQL migration as in [Vercel](#vercel).
+4. Deploy, connect Google in the [Console](./admin.md#console), and check that a sync succeeds.
+5. Remove the old `EXECUTOR_*` and `CF_ACCESS_*` settings and the `LABELLER_ADMIN_TOKEN` secret, and use `VITEHUB_SECRET` for `/api/*`. Wait until step 4 succeeds before deleting old Cloudflare secrets, because `wrangler secret delete` takes effect immediately on the running Worker.
 6. If your Pub/Sub push subscription still points to the old `/api/_vitehub/agents/labeller/webhooks/gmail` path, update its push endpoint and any Cloudflare Access bypass path to `/_vitehub/agents/labeller/webhooks/gmail` after deploying. Keep the same audience. `gcloud pubsub subscriptions modify-push-config` sets the audience to the endpoint unless you pass `--push-auth-token-audience`. Until you change it, the five-minute poll keeps labelling new mail.
 
 ## Cost
