@@ -148,7 +148,7 @@ On Vercel, the labeller runs as Vercel Functions, the two Schedules are Vercel C
 2. Create a Vercel project from your copy of the repository. Set the build command to `LABELLER_HOST=vercel pnpm build`, or add `LABELLER_HOST=vercel` as an environment variable.
 3. Add the environment variables from `.env`, plus `VITEHUB_AGENT_STATE_URL` and `VITEHUB_AGENT_STATE_AUTH_TOKEN` for the database, and `CRON_SECRET` (`openssl rand -hex 32`), which Vercel sends to the Schedules. Leave out the `CLOUDFLARE_*` build settings.
 4. Enable Vercel Queues on the project, which [Webhooks](#webhooks) sends through.
-5. Create the Webhooks deliveries table: run `LABELLER_HOST=vercel pnpm vitehub database migrate` with `VITEHUB_AGENT_STATE_URL` and `VITEHUB_AGENT_STATE_AUTH_TOKEN` set.
+5. Create the Webhooks deliveries table: run `LABELLER_HOST=vercel pnpm vitehub database migrate` with `VITEHUB_AGENT_STATE_URL` and `VITEHUB_AGENT_STATE_AUTH_TOKEN` set. Without `LABELLER_HOST=vercel`, the command migrates a local SQLite file instead.
 6. Deploy, then connect Google from the [Console](#console).
 
 The five-minute poll needs **Vercel Pro**: Hobby runs a cron job at most once a day and refuses the deployment. On Hobby, turn on [instant delivery](#instant-delivery) and change the poll's `cron` in [`server/schedules/gmail.ts`](./server/schedules/gmail.ts) to once a day, such as `'30 4 * * *'`. That daily poll then renews the Gmail watch and picks up missed pushes.
@@ -193,9 +193,11 @@ Each request is a JSON `POST` with the event name in `x-vitehub-event` and an HM
 | Event | When | Body |
 | --- | --- | --- |
 | `mail.labelled` | A live sync or backfill applies a label. Previews and dry-run mode send nothing. | `messageId`, `threadId`, `label`, `rule` (`null` when Jev chose), `confidence` (Jev's, `null` for a rule), `archived`, `trashed`, `text` |
-| `cleanup.completed` | Cleanup moves at least one message to Trash. | `trashed`, `rules` (`[{ rule, trashed }]`), `text` |
+| `cleanup.completed` | Cleanup moves at least one message to Trash. The counts are the messages Gmail confirmed it moved, not the matches. | `trashed`, `rules` (`[{ rule, trashed }]`), `text` |
 | `invocation.failed` | The Agent fails on a message. | `agent`, `invocationId`, `error` (`{ message, code? }`), `failedAt`, `text` |
 | `schedule.failed` | The poll or cleanup Schedule throws. | `schedule`, `runId`, `error` (`{ message, code? }`), `failedAt`, `text` |
+
+An alert's `error` never carries the provider's error text, because Gmail's and Jev's errors can quote the message they were given. `error.message` is the error's code or class name and its HTTP status, such as `GMAIL_REQUEST_FAILED (HTTP 500)`. The full error goes to the server log only.
 
 `alerts` waits for a minute without new failures and then sends the last one, so a Gmail outage sends one alert per minute of quiet, not one per poll. `x-vitehub-events` counts the failures it stands for.
 

@@ -65,17 +65,25 @@ export function mailLabelled(message: { id: string, threadId: string }, effect: 
   }
 }
 
-/** The `cleanup.completed` body, or `undefined` when the run trashed nothing. */
-export function cleanupCompleted(result: CleanupLabellerResult, confirmed: readonly number[]): CleanupCompleted | undefined {
+/**
+ * The `cleanup.completed` body, or `undefined` when the run trashed nothing. `trashed` holds the IDs that Gmail confirmed
+ * it moved to Trash: the result also lists matches that were gone by then. A message that two rules match counts once,
+ * for the first.
+ */
+export function cleanupCompleted(result: CleanupLabellerResult, trashed: ReadonlySet<string>): CleanupCompleted | undefined {
   if (!result.applied) return
-  const rules = result.rules.map(({ rule }, index) => ({ rule, trashed: confirmed[index] ?? 0 })).filter(rule => rule.trashed > 0)
-  const trashed = rules.reduce((sum, rule) => sum + rule.trashed, 0)
-  if (!trashed) return
+  const counted = new Set<string>()
+  const rules = result.rules.flatMap((rule) => {
+    const ids = rule.messageIds.filter(id => trashed.has(id) && !counted.has(id))
+    for (const id of ids) counted.add(id)
+    return ids.length ? [{ rule: rule.rule, trashed: ids.length }] : []
+  })
+  if (!counted.size) return
   return {
     event: 'cleanup.completed',
-    trashed,
+    trashed: counted.size,
     rules,
-    text: `Cleanup moved ${trashed} ${trashed === 1 ? 'message' : 'messages'} to Trash: ${rules.map(rule => `${rule.rule} ${rule.trashed}`).join(', ')}.`,
+    text: `Cleanup moved ${counted.size} ${counted.size === 1 ? 'message' : 'messages'} to Trash: ${rules.map(rule => `${rule.rule} ${rule.trashed}`).join(', ')}.`,
   }
 }
 

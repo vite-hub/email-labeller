@@ -6,7 +6,7 @@ import { createServer } from 'node:http'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createConnection } from 'node:net'
 import { resolve } from 'node:path'
-import { after, before, test } from 'node:test'
+import { after, before, describe, test } from 'node:test'
 
 const token = 'fixture-admin-token-with-32-characters'
 const oauth = { clientId: 'fixture-client.apps.googleusercontent.com', clientSecret: 'fixture-client-secret', code: 'fixture-authorization-code' }
@@ -23,11 +23,17 @@ const jevRequests = []
 const hooks = []
 // The receivers' copies of LABELLER_WEBHOOK_SECRET and LABELLER_ALERTS_WEBHOOK_SECRET.
 const secrets = { mail: 'fixture-mail-webhook-secret', alerts: 'fixture-alerts-webhook-secret' }
-// While true, Gmail answers 500 to the history the poll Schedule reads.
+// A line of the `jev` message's body. Jev's and Gmail's fixture errors below quote it, as provider errors can quote a
+// request. It must never reach a webhook or a stored delivery.
+const mailExcerpt = 'Meet me at the north gate at 7pm'
+// While true, Gmail answers 500 to the history the poll Schedule reads, quoting the message.
 let historyFails = false
-let historyIncludesJev = false
-let cleanupSucceeds = false
-const privateExcerpt = 'Fixture email: private dinner plans'
+// While true, the history the poll reads adds the `jev` message to the Inbox.
+let historyAddsJev = false
+// IDs that Gmail answers 404 to when cleanup moves them to Trash, as when the owner deleted them first.
+const trashMissing = new Set()
+// The messages that carry each label, for the cleanup rules' `label:"<name>"` searches.
+const labelled = { Promotions: ['promotions', 'staged'], Security: ['published'] }
 const labels = [{ id: 'INBOX', name: 'INBOX', type: 'system' }, { id: 'CATEGORY_PROMOTIONS', name: 'CATEGORY_PROMOTIONS', type: 'system' }]
 const fixtures = [
   ['bot', 'notifications@github.com', 'Re: issue', { 'X-GitHub-Sender': 'renovate[bot]' }],
@@ -36,28 +42,27 @@ const fixtures = [
   ['staged', 'support@npmjs.com', 'Successfully staged package', {}],
   ['promotions', 'offers@example.com', 'Offer', {}],
 ]
-const toMessage = ([id, from, subject, headers], text = 'Fixture email') => ({
+const toMessage = ([id, from, subject, headers, text = 'Fixture email']) => ({
   id, threadId: id, internalDate: '1793900000000', labelIds: id === 'promotions' ? ['INBOX', 'CATEGORY_PROMOTIONS'] : ['INBOX'],
   snippet: text, payload: { mimeType: 'text/plain', body: { data: Buffer.from(text).toString('base64url') },
     headers: Object.entries({ From: from, Subject: subject, ...headers }).map(([name, value]) => ({ name, value })) },
 })
-const messages = fixtures.map(fixture => toMessage(fixture))
-// No rule matches this one, so Jev sees it on an ID backfill or when history includes it.
-const unmatched = toMessage(['jev', 'friend@example.com', 'Dinner on Friday?', {}], privateExcerpt)
+const messages = fixtures.map(toMessage)
+// No rule matches this one, so Jev labels it. Only `ids` backfills read it.
+const unmatched = toMessage(['jev', 'friend@example.com', 'Dinner on Friday?', {}, `${mailExcerpt}, bring the tickets.`])
 
-/** Gmail REST API, `users/me/<path>`: one handler per method and resource. */
+/** Gmail REST API, `users/me/<path>`: one handler per method and resource. A thrown `status` is the HTTP answer. */
 function gmail(method, path, body, query) {
   const [resource, id, action] = path.split('/').map(decodeURIComponent)
   const message = id && [...messages, unmatched].find(candidate => candidate.id === id)
   const route = `${method} ${resource}${id ? '/:id' : ''}${action ? `/${action}` : ''}`
   calls.push(route)
   switch (route) {
-    case 'GET profile': return { emailAddress: 'fixture@example.com', historyId: historyIncludesJev ? '3' : '1' }
+    case 'GET profile': return { emailAddress: 'fixture@example.com', historyId: '1' }
     case 'GET history':
-      if (historyFails) throw new Error(privateExcerpt)
-      return historyIncludesJev
-        ? { historyId: '3', history: [{ messagesAdded: [{ message: { id: 'jev' } }] }] }
-        : { historyId: '2', history: [] }
+      if (historyFails) throw new Error(`Fixture Gmail history outage near "${mailExcerpt}"`)
+      if (historyAddsJev) return { historyId: '3', history: [{ id: '3', messagesAdded: [{ message: { id: 'jev', threadId: 'jev', labelIds: ['INBOX'] } }] }] }
+      return { historyId: '2', history: [] }
     case 'GET labels': return { labels }
     case 'GET labels/:id': return labels.find(label => label.id === id)
     case 'POST labels': {
@@ -66,26 +71,27 @@ function gmail(method, path, body, query) {
       return label
     }
     case 'GET messages': {
-      if (query?.startsWith('label:"Promotions" older_than:')) return { messages: [{ id: 'promotions' }, { id: 'missing' }] }
-      if (query?.startsWith('label:"Security" older_than:')) return { messages: [{ id: 'missing' }] }
-      return { messages: messages.map(({ id }) => ({ id })) }
+      const label = /label:"([^"]+)"/.exec(query.get('q') ?? '')?.[1]
+      return { messages: (label ? labelled[label] ?? [] : messages.map(({ id }) => id)).map(id => ({ id })) }
     }
     case 'GET messages/:id': return message
     case 'POST messages/:id/modify':
       writes.push(['modify', id, body.addLabelIds?.map(labelId => labels.find(label => label.id === labelId)?.name)])
       return message
     case 'POST messages/:id/trash':
+      if (trashMissing.has(id)) throw Object.assign(new Error('Requested entity was not found.'), { status: 404 })
       writes.push(['trash', id])
       return message
   }
   throw new Error(`Unexpected Gmail request: ${route}`)
 }
 
-let worker, server, directory, entry, base, authorization, logs = ''
+let server, fixture, entry, config, output, main, base, authorization
+const workers = []
 
 /** Calls an Operation on `POST /_vitehub/rpc`, signed as https://vitehub.dev/docs/console/signed-requests describes. */
-async function rpc(name, input, { signed = true } = {}) {
-  const url = new URL('/_vitehub/rpc', base)
+async function rpc(name, input, { signed = true, app = main } = {}) {
+  const url = new URL('/_vitehub/rpc', app.base)
   const body = JSON.stringify({ t: 'q', i: 'test', m: name, a: [input] })
   const headers = { 'content-type': 'application/json' }
   if (signed) {
@@ -100,8 +106,68 @@ async function rpc(name, input, { signed = true } = {}) {
   const response = await fetch(url, { method: 'POST', headers, body })
   if (!signed) return response
   const reply = await response.json()
-  assert.equal(reply.e, undefined, `${name}: ${JSON.stringify(reply.e)}\n${logs}`)
+  assert.equal(reply.e, undefined, `${name}: ${JSON.stringify(reply.e)}\n${app.logs}`)
   return reply.r
+}
+
+/**
+ * Starts the built Worker under `wrangler dev` with `vars`, in its own folder with its own local D1, KV and Durable
+ * Objects, and connects Google as in production: the Console starts the sign-in, Google sends the browser to the app's
+ * callback with a code, and the app exchanges it at the fixture's token endpoint.
+ */
+async function startWorker(vars) {
+  const directory = await mkdtemp(resolve('.wrangler/preview-test-'))
+  const app = { directory, logs: '' }
+  workers.push(app)
+  const appConfig = structuredClone(config)
+  appConfig.vars = { GOOGLE_CLIENT_ID: oauth.clientId, VITEHUB_CONSOLE_KEY_TEST: consolePublicKey,
+    LABELLER_DRY_RUN: 'false', LABELLER_TRASH_ENABLED: 'true', LABELLER_CLEANUP_ENABLED: 'false', ...vars }
+  await writeFile(resolve(directory, 'wrangler.json'), JSON.stringify(appConfig))
+  await writeFile(resolve(directory, '.dev.vars'), [
+    `GOOGLE_CLIENT_SECRET=${oauth.clientSecret}`, `VITEHUB_CONNECTIONS_KEY=${randomBytes(32).toString('base64url')}`,
+    `TYPESAFE_API_KEY=${typesafeKey}`, `VITEHUB_SECRET=${token}`,
+    `LABELLER_WEBHOOK_URL=${fixture}/hooks/mail`, `LABELLER_WEBHOOK_SECRET=${secrets.mail}`,
+    `LABELLER_ALERTS_WEBHOOK_URL=${fixture}/hooks/alerts`, `LABELLER_ALERTS_WEBHOOK_SECRET=${secrets.alerts}`, '',
+  ].join('\n'), { mode: 0o600 })
+  // Wrangler needs fixed free ports, for the app and for devtools, so that two Workers can run at once.
+  const [port, inspectorPort] = [await freePort(), await freePort()]
+  app.base = `http://127.0.0.1:${port}`
+  // The Webhooks deliveries table, from the migration the build copies next to the Worker, as `pnpm run deploy` applies it.
+  const migrate = spawnSync(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'd1', 'migrations', 'apply', 'DB', '--local',
+    '--config', resolve(directory, 'wrangler.json'), '--persist-to', resolve(directory, 'state')], { encoding: 'utf8', env: { ...process.env, CI: '1' } })
+  assert.equal(migrate.status, 0, migrate.stdout + migrate.stderr)
+  // `--test-scheduled` serves `/cdn-cgi/handler/scheduled`, which fires a Cron Trigger by hand.
+  app.process = spawn(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'dev', '--local', '--config', resolve(directory, 'wrangler.json'),
+    '--ip', '127.0.0.1', '--port', String(port), '--inspector-port', String(inspectorPort), '--persist-to', resolve(directory, 'state'),
+    '--test-scheduled'], { stdio: ['ignore', 'pipe', 'pipe'] })
+  for (const stream of [app.process.stdout, app.process.stderr]) stream.on('data', chunk => { app.logs += chunk })
+  const deadline = Date.now() + 30_000
+  while (true) {
+    if (app.process.exitCode !== null) throw new Error(app.logs)
+    const ready = await new Promise(resolve => {
+      const socket = createConnection({ host: '127.0.0.1', port })
+      socket.on('connect', () => { socket.destroy(); resolve(true) })
+      socket.on('error', () => resolve(false))
+    })
+    if (ready) break
+    if (Date.now() > deadline) throw new Error(app.logs)
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+
+  const { url } = await rpc('connections.connect', { name: 'google' }, { app })
+  app.authorization = new URL(url)
+  const callback = await fetch(`${app.base}/_vitehub/connections/callback?code=${oauth.code}&state=${app.authorization.searchParams.get('state')}`)
+  assert.equal(callback.status, 200, `${await callback.text()}\n${app.logs}`)
+  return app
+}
+
+/** A port that was free a moment ago. The probe owns and releases it first. */
+async function freePort() {
+  const probe = createServer().listen(0, '127.0.0.1')
+  await once(probe, 'listening')
+  const { port } = probe.address()
+  await new Promise(resolve => probe.close(resolve))
+  return port
 }
 
 before(async () => {
@@ -125,32 +191,28 @@ before(async () => {
       }
       if (url.pathname.startsWith('/typesafe/')) {
         jevRequests.push({ path: url.pathname.slice('/typesafe'.length), authorization: request.headers.authorization })
-        return reply(400, { error: { message: privateExcerpt } })
+        // A provider that rejects the input and quotes it back, as model APIs do.
+        if (body.includes(mailExcerpt)) return reply(400, { error: { message: `Fixture TypeSafe cannot classify "${mailExcerpt}"` } })
+        return reply(401, { error: { message: 'Fixture TypeSafe refuses every question' } })
       }
       const prefix = '/gmail/gmail/v1/users/me/'
       if (!url.pathname.startsWith(prefix)) return reply(404, { error: { message: `Unknown fixture path ${url.pathname}` } })
       if (request.headers.authorization !== `Bearer ${accessToken}`) return reply(401, { error: { message: 'Missing access token' } })
-      const path = url.pathname.slice(prefix.length)
-      if (request.method === 'POST' && (path === 'messages/missing/trash' || (path === 'messages/promotions/trash' && !cleanupSucceeds))) {
-        calls.push('POST messages/:id/trash')
-        return reply(404, { error: { message: 'Message no longer exists' } })
-      }
-      reply(200, gmail(request.method, path, body ? JSON.parse(body) : undefined, url.searchParams.get('q')))
-    } catch (error) { reply(500, { error: { message: String(error) } }) }
+      reply(200, gmail(request.method, url.pathname.slice(prefix.length), body ? JSON.parse(body) : undefined, url.searchParams))
+    } catch (error) { reply(error.status ?? 500, { error: { message: String(error) } }) }
   })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
-  const fixture = `http://127.0.0.1:${server.address().port}`
+  fixture = `http://127.0.0.1:${server.address().port}`
 
-  directory = await mkdtemp(resolve('.wrangler/preview-test-'))
-  const output = resolve(process.env.LABELLER_TEST_OUTPUT || '.output/server')
-  const config = JSON.parse(await readFile(resolve(output, 'wrangler.json'), 'utf8'))
+  output = resolve(process.env.LABELLER_TEST_OUTPUT || '.output/server')
+  config = JSON.parse(await readFile(resolve(output, 'wrangler.json'), 'utf8'))
   // The Worker calls Google's and TypeSafe's fixed URLs. This entry, next to the built one so Wrangler finds its modules,
   // sends those requests to the fixture server and leaves the rest alone.
   entry = resolve(output, `preview-test-${process.pid}.mjs`)
-  const main = `./${config.main.replace(/^\.\//, '')}`
-  await writeFile(entry, `import worker from ${JSON.stringify(main)}
-export * from ${JSON.stringify(main)}
+  const built = `./${config.main.replace(/^\.\//, '')}`
+  await writeFile(entry, `import worker from ${JSON.stringify(built)}
+export * from ${JSON.stringify(built)}
 const fixture = ${JSON.stringify(fixture)}
 const hosts = { 'oauth2.googleapis.com': '/oauth', 'gmail.googleapis.com': '/gmail', 'api.typesafe.ai': '/typesafe' }
 const upstream = globalThis.fetch
@@ -166,8 +228,6 @@ export default worker
   if (config.assets) config.assets.directory = resolve(output, config.assets.directory)
   delete config.routes
   delete config.account_id
-  config.vars = { GOOGLE_CLIENT_ID: oauth.clientId, VITEHUB_CONSOLE_KEY_TEST: consolePublicKey,
-    LABELLER_DRY_RUN: 'false', LABELLER_TRASH_ENABLED: 'true', LABELLER_CLEANUP_ENABLED: 'true' }
   // A build without CLOUDFLARE_D1_DATABASE_ID has no `DB` binding. Local D1 takes any ID.
   if (!config.d1_databases?.some(database => database.binding === 'DB')) {
     config.d1_databases = [...config.d1_databases ?? [], { binding: 'DB', database_name: 'email-labeller', database_id: '00000000-0000-0000-0000-000000000000' }]
@@ -176,53 +236,19 @@ export default worker
   for (const database of config.d1_databases) {
     if (database.migrations_dir) database.migrations_dir = resolve(output, database.migrations_dir)
   }
-  await writeFile(resolve(directory, 'wrangler.json'), JSON.stringify(config))
-  await writeFile(resolve(directory, '.dev.vars'), [
-    `GOOGLE_CLIENT_SECRET=${oauth.clientSecret}`, `VITEHUB_CONNECTIONS_KEY=${randomBytes(32).toString('base64url')}`,
-    `TYPESAFE_API_KEY=${typesafeKey}`, `VITEHUB_SECRET=${token}`,
-    `LABELLER_WEBHOOK_URL=${fixture}/hooks/mail`, `LABELLER_WEBHOOK_SECRET=${secrets.mail}`,
-    `LABELLER_ALERTS_WEBHOOK_URL=${fixture}/hooks/alerts`, `LABELLER_ALERTS_WEBHOOK_SECRET=${secrets.alerts}`, '',
-  ].join('\n'), { mode: 0o600 })
-  // Wrangler needs a fixed free port; the fixture owns and releases the probe first.
-  const probe = createServer().listen(0, '127.0.0.1')
-  await once(probe, 'listening')
-  const port = probe.address().port
-  await new Promise(resolve => probe.close(resolve))
-  base = `http://127.0.0.1:${port}`
-  // The Webhooks deliveries table, from the migration the build copies next to the Worker, as `pnpm run deploy` applies it.
-  const migrate = spawnSync(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'd1', 'migrations', 'apply', 'DB', '--local',
-    '--config', resolve(directory, 'wrangler.json'), '--persist-to', resolve(directory, 'state')], { encoding: 'utf8', env: { ...process.env, CI: '1' } })
-  assert.equal(migrate.status, 0, migrate.stdout + migrate.stderr)
-  // `--test-scheduled` serves `/cdn-cgi/handler/scheduled`, which fires a Cron Trigger by hand.
-  worker = spawn(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'dev', '--local', '--config', resolve(directory, 'wrangler.json'),
-    '--ip', '127.0.0.1', '--port', String(port), '--persist-to', resolve(directory, 'state'), '--test-scheduled'], { stdio: ['ignore', 'pipe', 'pipe'] })
-  for (const stream of [worker.stdout, worker.stderr]) stream.on('data', chunk => { logs += chunk })
-  const deadline = Date.now() + 30_000
-  while (true) {
-    if (worker.exitCode !== null) throw new Error(logs)
-    const ready = await new Promise(resolve => {
-      const socket = createConnection({ host: '127.0.0.1', port })
-      socket.on('connect', () => { socket.destroy(); resolve(true) })
-      socket.on('error', () => resolve(false))
-    })
-    if (ready) break
-    if (Date.now() > deadline) throw new Error(logs)
-    await new Promise(resolve => setTimeout(resolve, 100))
-  }
 
-  // Connect Google as in production: the Console starts the sign-in, Google sends the browser to the app's callback with
-  // a code, and the app exchanges it at the fixture's token endpoint.
-  const { url } = await rpc('connections.connect', { name: 'google' })
-  authorization = new URL(url)
-  const callback = await fetch(`${base}/_vitehub/connections/callback?code=${oauth.code}&state=${authorization.searchParams.get('state')}`)
-  assert.equal(callback.status, 200, `${await callback.text()}\n${logs}`)
+  main = await startWorker({})
+  base = main.base
+  authorization = main.authorization
 })
 
 after(async () => {
-  if (worker && worker.exitCode === null) { worker.kill('SIGTERM'); await once(worker, 'exit') }
+  for (const app of workers) {
+    if (app.process && app.process.exitCode === null) { app.process.kill('SIGTERM'); await once(app.process, 'exit') }
+    await rm(app.directory, { recursive: true, force: true })
+  }
   if (server) await new Promise(resolve => server.close(resolve))
   if (entry) await rm(entry, { force: true })
-  if (directory) await rm(directory, { recursive: true, force: true })
 })
 
 /**
@@ -238,15 +264,15 @@ async function receivedHook(event) {
       assert.equal(hook.headers['x-hub-signature-256'], `sha256=${signature}`, `${event}: the signature does not match the ${hook.webhook} secret`)
       return JSON.parse(hook.body)
     }
-    assert.ok(Date.now() < deadline, `No ${event} webhook arrived within 30 seconds\n${logs}`)
+    assert.ok(Date.now() < deadline, `No ${event} webhook arrived within 30 seconds\n${workers.map(app => app.logs).join('\n')}`)
     await new Promise(resolve => setTimeout(resolve, 100))
   }
 }
 
-async function api(path, body) {
-  const response = await fetch(`${base}/api/${path}`, { method: 'POST',
+async function api(path, body, { app = main } = {}) {
+  const response = await fetch(`${app.base}/api/${path}`, { method: 'POST',
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) })
-  assert.equal(response.status, 200, logs)
+  assert.equal(response.status, 200, app.logs)
   return response.json()
 }
 
@@ -283,7 +309,7 @@ test('the admin Operations run through signed Console calls only', async () => {
   const plan = await rpc('labeller.labels', {})
   assert.equal(calls.some(route => route === 'POST labels' || route === 'PATCH labels/:id'), false, JSON.stringify(plan))
   const unsigned = await rpc('labeller.preview', { max: 2 }, { signed: false })
-  assert.equal(unsigned.status, 401, logs)
+  assert.equal(unsigned.status, 401, main.logs)
 })
 
 test('previews send no webhook', async () => {
@@ -293,16 +319,14 @@ test('previews send no webhook', async () => {
   assert.equal(hooks.length, 0, JSON.stringify(hooks))
 })
 
-test('cleanup sends nothing when all trash requests return 404', async () => {
+test('disabled cleanup returns the upstream preview without trashing messages', async () => {
   const { cleanup } = await api('cleanup', {})
-  assert.equal(cleanup.applied, true)
+  assert.equal(cleanup.applied, false)
   assert.deepEqual(cleanup.rules.map(({ rule, query }) => [rule, query]), [
     ['promotions', 'label:"Promotions" older_than:14d -is:starred -in:trash'],
     ['security', 'label:"Security" older_than:30d -is:starred -in:trash'],
   ])
-  assert.equal(calls.filter(route => route === 'POST messages/:id/trash').length, 3)
-  assert.deepEqual(await rpc('webhooks.deliveries', { webhook: 'mail' }), [])
-  assert.equal(hooks.length, 0)
+  assert.equal(calls.includes('POST messages/:id/trash'), false)
 })
 
 test('health reads Channel state and keeps errors and message IDs private', async () => {
@@ -310,18 +334,18 @@ test('health reads Channel state and keeps errors and message IDs private', asyn
   assert.equal((await api('sync', {})).synced, true)
   assert.ok(calls.includes('GET history'))
   const publicResponse = await fetch(`${base}/api/health`)
-  assert.equal(publicResponse.status, 200, logs)
+  assert.equal(publicResponse.status, 200, main.logs)
   const health = await publicResponse.json()
   assert.equal(health.status, 'ok')
   assert.equal('skipped' in health, false)
   const admin = await fetch(`${base}/api/health`, { headers: { authorization: `Bearer ${token}` } })
-  assert.equal(admin.status, 200, logs)
+  assert.equal(admin.status, 200, main.logs)
   assert.deepEqual((await admin.json()).skipped, [])
 })
 
 test('admin routes refuse a wrong bearer token', async () => {
   const response = await fetch(`${base}/api/sync`, { method: 'POST', headers: { authorization: 'Bearer wrong' } })
-  assert.equal(response.status, 401, logs)
+  assert.equal(response.status, 401, main.logs)
   assert.equal(response.headers.get('www-authenticate'), 'Bearer')
   assert.equal((await response.json()).data.code, 'ENV_SERVICE_TOKEN_INVALID')
 })
@@ -345,58 +369,106 @@ test('without LABELLER_GATEWAY, Jev runs on TypeSafe directly with TYPESAFE_API_
   // The fixture refuses the question, so the message fails and Gmail doesn't change.
   assert.equal(backfill.failed, 1)
   assert.equal(writes.some(([, id]) => id === 'jev'), false)
-  assert.ok(jevRequests.length > 0, logs)
+  assert.ok(jevRequests.length > 0, main.logs)
   assert.ok(jevRequests.every(({ authorization }) => authorization?.includes(typesafeKey)), JSON.stringify(jevRequests))
 })
 
-test('cleanup counts confirmed trash writes, not missing search matches', async () => {
-  cleanupSucceeds = true
-  await api('cleanup', {})
-  assert.deepEqual(await receivedHook('cleanup.completed'), {
-    event: 'cleanup.completed', trashed: 1, rules: [{ rule: 'promotions', trashed: 1 }],
-    text: 'Cleanup moved 1 message to Trash: promotions 1.',
-  })
-})
-
-async function flushAlert(event) {
-  const deadline = Date.now() + 30_000
-  let pending
-  while (!(pending = (await rpc('webhooks.pending', { webhook: 'alerts' })).find(delivery => delivery.event === event))) {
-    assert.ok(Date.now() < deadline, `No ${event} delivery within 30 seconds\n${logs}`)
+/** Waits for the `alerts` webhook's waiting delivery of `event`, which it holds for a minute of quiet before it sends. */
+async function pendingAlert(event, { timeout = 30_000 } = {}) {
+  const deadline = Date.now() + timeout
+  while (true) {
+    const pending = (await rpc('webhooks.pending', { webhook: 'alerts' })).find(delivery => delivery.event === event)
+    if (pending || Date.now() > deadline) return pending
     await new Promise(resolve => setTimeout(resolve, 100))
   }
-  const { body } = await rpc('webhooks.get', { id: pending.id })
-  assert.ok(body, `No stored body for ${event}`)
-  assert.equal(JSON.stringify(body).includes(privateExcerpt), false)
-  await rpc('webhooks.flush', { id: pending.id })
-  const alert = await receivedHook(event)
-  assert.equal(JSON.stringify(alert).includes(privateExcerpt), false)
-  assert.equal(typeof alert.text, 'string')
-  return alert
 }
 
-test('a failing poll Schedule sends a signed schedule.failed alert', async () => {
+/** Asserts that the `alerts` webhook's stored deliveries, waiting or sent, and what the receiver got never quote the message. */
+async function assertNoMailText(event) {
+  const stored = [...await rpc('webhooks.pending', { webhook: 'alerts' }), ...await rpc('webhooks.deliveries', { webhook: 'alerts' })]
+  assert.ok(stored.some(delivery => delivery.event === event), JSON.stringify(stored))
+  assert.equal(JSON.stringify(stored).includes(mailExcerpt), false, `A stored ${event} delivery quotes the message: ${JSON.stringify(stored)}`)
+  const received = hooks.filter(hook => hook.headers['x-vitehub-event'] === event)
+  assert.ok(received.length > 0)
+  for (const hook of received) assert.equal(hook.body.includes(mailExcerpt), false, `The ${event} alert quotes the message: ${hook.body}`)
+}
+
+test('a failing poll Schedule sends a signed schedule.failed alert without the provider error text', async () => {
   historyFails = true
   try {
     // Fires the Worker's scheduled handler for the poll's cron, as Cloudflare does every five minutes.
     // The handler throws, so Wrangler answers 500.
     const fired = await fetch(`${base}/cdn-cgi/handler/scheduled?cron=${encodeURIComponent('*/5 * * * *')}`)
-    assert.equal(fired.status, 500, logs)
-    const alert = await flushAlert('schedule.failed')
+    assert.equal(fired.status, 500, main.logs)
+    // The alerts webhook waits a minute for more failures. Deliver the pending alert now instead.
+    const pending = await pendingAlert('schedule.failed')
+    assert.ok(pending, `No schedule.failed delivery within 30 seconds\n${main.logs}`)
+    await rpc('webhooks.flush', { id: pending.id })
+    const alert = await receivedHook('schedule.failed')
     assert.equal(alert.event, 'schedule.failed')
     assert.equal(alert.schedule, 'gmail')
-    assert.equal(alert.error.message, 'Gmail poll failed (HTTP 500)')
+    // The code and HTTP status of Gmail's answer, not Gmail's error message.
+    assert.deepEqual(alert.error, { message: 'GMAIL_REQUEST_FAILED (HTTP 500)', code: 'GMAIL_REQUEST_FAILED' })
+    assert.equal(typeof alert.text, 'string')
+    await assertNoMailText('schedule.failed')
   }
   finally { historyFails = false }
 })
 
-test('a failed live invocation sends a signed alert without the classifier error', async () => {
-  historyIncludesJev = true
-  const previousRequests = jevRequests.length
-  await fetch(`${base}/cdn-cgi/handler/scheduled?cron=${encodeURIComponent('*/5 * * * *')}`)
-  assert.ok(jevRequests.length > previousRequests, logs)
-  const alert = await flushAlert('invocation.failed')
-  assert.equal(alert.event, 'invocation.failed')
-  assert.equal(alert.agent, 'labeller')
-  assert.equal(alert.error.message, 'Labeller invocation failed')
+// After the Schedule test: the poll retries the failed `jev` before it reads the history.
+test('a failing Agent Invocation sends an invocation.failed alert without the provider error text', async () => {
+  // The poll finds `jev` in the Inbox, and TypeSafe rejects it with an error that quotes the message.
+  historyAddsJev = true
+  const asked = jevRequests.length
+  try {
+    let pending
+    // A failed message is tried again on the next sync, so a few syncs are enough for the alert.
+    for (let attempt = 0; attempt < 3 && !pending; attempt++) {
+      await fetch(`${base}/api/sync`, { method: 'POST', headers: { authorization: `Bearer ${token}` } })
+      pending = await pendingAlert('invocation.failed', { timeout: 5_000 })
+    }
+    assert.ok(pending, `No invocation.failed delivery\n${main.logs}`)
+    assert.ok(jevRequests.length > asked, 'The sync never asked TypeSafe about jev')
+    await rpc('webhooks.flush', { id: pending.id })
+    const alert = await receivedHook('invocation.failed')
+    assert.equal(alert.agent, 'labeller')
+    assert.deepEqual(alert.error, { message: 'APIError (HTTP 400)' })
+    await assertNoMailText('invocation.failed')
+  }
+  finally { historyAddsJev = false }
+})
+
+// A second Worker with LABELLER_CLEANUP_ENABLED=true, so cleanup moves mail to Trash. The first one keeps cleanup off.
+describe('enabled cleanup', () => {
+  let app
+  before(async () => { app = await startWorker({ LABELLER_CLEANUP_ENABLED: 'true' }) })
+  const cleanupEvents = async () => (await rpc('webhooks.deliveries', { webhook: 'mail' }, { app }))
+    .filter(delivery => delivery.event === 'cleanup.completed')
+
+  test('sends no cleanup.completed when Gmail no longer has any of the matches', async () => {
+    for (const ids of Object.values(labelled)) for (const id of ids) trashMissing.add(id)
+    try {
+      const { cleanup } = await api('cleanup', {}, { app })
+      assert.equal(cleanup.applied, true)
+      assert.deepEqual(cleanup.rules.map(({ rule, messageIds }) => [rule, messageIds]), [['promotions', ['promotions', 'staged']], ['security', ['published']]])
+      // sendWebhook() stores a delivery before it returns, so an empty list means no send happened.
+      assert.deepEqual(await cleanupEvents(), [])
+    }
+    finally { trashMissing.clear() }
+  })
+
+  test('cleanup.completed counts only the messages Gmail moved to Trash', async () => {
+    trashMissing.add('staged').add('published')
+    try {
+      const before = writes.length
+      const earlier = new Set((await cleanupEvents()).map(delivery => delivery.id))
+      await api('cleanup', {}, { app })
+      assert.deepEqual(writes.slice(before), [['trash', 'promotions']])
+      const expected = { event: 'cleanup.completed', trashed: 1, rules: [{ rule: 'promotions', trashed: 1 }],
+        text: 'Cleanup moved 1 message to Trash: promotions 1.' }
+      assert.deepEqual((await cleanupEvents()).filter(delivery => !earlier.has(delivery.id)).map(delivery => delivery.body), [expected])
+      assert.deepEqual(await receivedHook('cleanup.completed'), expected)
+    }
+    finally { trashMissing.clear() }
+  })
 })
