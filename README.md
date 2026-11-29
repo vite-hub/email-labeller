@@ -24,7 +24,7 @@ Cron every 5 minutes ───────────────────�
 Cron daily at 04:00 UTC -> trash labelled mail older than its cleanup age
 ```
 
-The app calls the Gmail API through a ViteHub [Connection](https://vitehub.dev/docs/connections) named `google` ([`server/connections/google.ts`](./server/connections/google.ts)). You connect your mailbox once, from the Console or the CLI, and the Connection keeps the grant encrypted in the app's Database, refreshes the access token, and records each change it makes to Gmail. Jev runs through TypeSafe directly, or through Vercel or Cloudflare AI Gateway ([Jev gateway](#jev-gateway)). It sees a message only when no rule matches, and gets its headers, its current labels, and the first 1,000 characters of its plain-text body (`LABELLER_BODY_LIMIT`). ViteHub owns Gmail parsing, history, retries, and message actions. Its Gmail Channel keeps the history cursor and mailbox lock in a Cloudflare Durable Object, a libSQL database on Vercel, or a SQLite file in Docker. The Database is D1 on Cloudflare, the same libSQL database on Vercel, and a SQLite file in Docker. It also keeps the Agent's Invocation journal, which holds metadata such as statuses and timings, not mail content. Admin previews and backfills do not write one.
+The app calls the Gmail API through a ViteHub [Connection](https://vitehub.dev/docs/connections) named `google` ([`server/connections/google.ts`](./server/connections/google.ts)). You connect your mailbox once, from the Console or the CLI, and the Connection keeps the grant encrypted in the app's Database, refreshes the access token, and records each change it makes to Gmail. Jev runs through TypeSafe directly, or through Vercel or Cloudflare AI Gateway ([Jev gateway](#jev-gateway)). It sees a message only when no rule matches, and gets its headers, its current labels, and the first 1,000 characters of its plain-text body (`LABELLER_BODY_LIMIT`). ViteHub owns Gmail parsing, history, retries, and message actions. Its Gmail Channel keeps the history cursor and mailbox lock in a Cloudflare Durable Object, a libSQL database on Vercel, or a SQLite file in Docker. The Database is D1 on Cloudflare, the same libSQL database on Vercel, and a SQLite file in Docker. The Agent's Invocation journal uses the app's Database on Cloudflare and Vercel by default and keeps its separate configured file in Docker. New records hold metadata such as statuses and timings, not mail content or raw provider errors. Admin previews and backfills do not write journal records.
 
 ## Setup
 
@@ -155,7 +155,7 @@ The five-minute poll needs **Vercel Pro**: Hobby runs a cron job at most once a 
 
 ### Docker
 
-The image runs the labeller as one Node process. The Gmail cursor and lock, KV, the Database with the Connection and the Invocation journal, and the Webhooks Queue live in `/app/.data`, and the Schedules run on a timer inside the process. The server applies the Database migration when it starts. Fill in `.env` (the Cloudflare settings at its end don't apply), then:
+The image runs the labeller as one Node process. The Gmail cursor and lock, KV, the Database with the Connection, the separate Invocation journal (`VITEHUB_AGENT_INVOCATIONS_DATABASE_URL`, `file:.data/agent-invocations.sqlite` by default), and the Webhooks Queue live in `/app/.data`. The Schedules run on a timer inside the process. The server applies the Database migration when it starts; the existing Invocation journal stays in place. Fill in `.env` (the Cloudflare settings at its end don't apply), then:
 
 ```sh
 docker compose up -d

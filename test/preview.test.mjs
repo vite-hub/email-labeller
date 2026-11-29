@@ -416,7 +416,7 @@ test('a failing poll Schedule sends a signed schedule.failed alert without the p
 })
 
 // After the Schedule test: the poll retries the failed `jev` before it reads the history.
-test('a failing Agent Invocation sends an invocation.failed alert without the provider error text', async () => {
+test('a failed Agent Invocation keeps mail text out of the journal and signed alert', async () => {
   // The poll finds `jev` in the Inbox, and TypeSafe rejects it with an error that quotes the message.
   historyAddsJev = true
   const asked = jevRequests.length
@@ -434,6 +434,11 @@ test('a failing Agent Invocation sends an invocation.failed alert without the pr
     assert.equal(alert.agent, 'labeller')
     assert.deepEqual(alert.error, { message: 'APIError (HTTP 400)' })
     await assertNoMailText('invocation.failed')
+    const record = await rpc('invocations.get', { id: alert.invocationId })
+    assert.equal(record.invocation.status, 'failed')
+    assert.deepEqual(record.invocation.error, { message: 'APIError (HTTP 400)', status: 400 })
+    assert.ok(record.observations.length > 0, 'Expected a persisted invocation trace')
+    assert.equal(JSON.stringify(record).includes(mailExcerpt), false, 'Invocation journal retained mail text')
   }
   finally { historyAddsJev = false }
 })

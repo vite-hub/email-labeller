@@ -3,8 +3,8 @@ import { cloudflare, typesafe, vercel } from 'vite-hub/gateways'
 import { labeller } from 'vite-hub/presets/labeller'
 import config from '../../labeller.config'
 import { labelEffect, mailLabelled, sendMailEvent } from '../lib/events'
-import { safeFailure } from '../lib/failures'
 import { gmailClient } from '../lib/gmail'
+import { labellerInvocations } from '../lib/invocations'
 import { settings } from '../lib/settings'
 
 // The AI gateway Jev runs through, from LABELLER_GATEWAY. Each reads its own keys when it sends a request.
@@ -32,18 +32,7 @@ const agent = defineAgent({
   extends: labeller,
   runtime: false,
   messages: { transcripts: false },
-  // The `invocation.failed` alert (server/webhooks/alerts.ts) carries the error that the journal stores, and Jev's and
-  // Gmail's error messages can quote the message. So this journal keeps only the error's code and HTTP status. It is in
-  // the app's Database, like the Webhooks deliveries.
-  invocations: {
-    store: 'database',
-    configuration: 'content',
-    // What ViteHub's default journal keeps, so the Console shows the same.
-    metadataContent: ['channel.effect.content', 'input.data', 'input.messages', 'input.prompt', 'input.trigger.message',
-      'message.content', 'page.change.content', 'result.output', 'result.text', 'tool.input', 'tool.output',
-      'vitehub.activity.progress', 'vitehub.session.title'],
-    redactError: safeFailure,
-  },
+  invocations: labellerInvocations(),
   options,
   driver: { gateway: gateways[settings.LABELLER_GATEWAY]() },
   hooks: {

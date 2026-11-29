@@ -26,6 +26,7 @@ jobs:
           CLOUDFLARE_D1_DATABASE_ID: 00000000-0000-0000-0000-000000000000
       - run: pnpm typecheck
       - run: pnpm test
+      - run: node --test test/invocations.test.mjs
       # The Docker image builds the same app for one Node process.
       - run: pnpm build
         env:
