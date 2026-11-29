@@ -75,9 +75,9 @@ const labellerOperations = {
 // the Schedules, the Agent, the Connection, and what they load into Vercel functions itself, outside Vite, and the
 // vitehub CLI loads server/operations.ts in Node. See AGENTS.md.
 const serverFile = (path: string) => fileURLToPath(new URL(`./server/${path}`, import.meta.url))
-const fromLib = (file: string, names: string[]) => names.map(name => ({ name, from: serverFile(`lib/${file}.ts`), typeFrom: `./lib/${file}` }))
+const fromLib = (file: string, names: string[]) => names.map(name => ({ name, from: `#labeller-lib/${file}`, typeFrom: `./lib/${file}` }))
 const routeImports = unimport.vite({
-  include: [`${serverFile('api')}/**/*.ts`],
+  include: ['server/api/**/*.ts'],
   // Committed, so `pnpm typecheck` works before a build. CI fails when a build changes it.
   dts: serverFile('auto-imports.d.ts'),
   imports: [
@@ -91,6 +91,7 @@ const routeImports = unimport.vite({
 })
 
 export default defineConfig({
+  resolve: { alias: { '#labeller-lib': serverFile('lib') } },
   plugins: [
     vitehub({
       host,
