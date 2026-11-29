@@ -35,7 +35,7 @@ The admin actions are ViteHub [Operations](https://vitehub.dev/docs/console/oper
 | `vitehub labeller sync` | Polls the Gmail Channel and waits for its current sync. |
 | `vitehub labeller backfill --query <q> --max 100` | Processes one search page, or `--ids`. `--relabel` also removes managed labels the new decision didn't pick. Follows dry-run mode. |
 | `vitehub labeller labels [--apply] [--hide-unmanaged]` | Plans label colors and visibility, and applies them with `--apply`. |
-| `vitehub labeller cleanup --yes` | Runs cleanup now. Returns only a preview while dry-run mode is on or cleanup is off. |
+| `vitehub labeller cleanup --yes` | Runs [cleanup](./rules.md#cleanup) now. Previews matches if cleanup or Trash is disabled, or if dry-run is on. |
 
 Without `--url`, these commands run on `pnpm dev`. With `--url https://<your-domain>`, they run on the deployed app and sign the call with `VITEHUB_CONSOLE_PRIVATE_KEY_CLI`. Create that key pair with `pnpm vitehub secret console-key`, and add its `VITEHUB_CONSOLE_KEY_CLI` public key to the app as you did the Console's.
 
@@ -52,7 +52,7 @@ For scripts and cron jobs that hold only a bearer token. The `POST` endpoints re
 | `POST /api/sync` | Polls the Gmail Channel and waits for its current sync. |
 | `POST /api/backfill` | Processes one search page (`query`, `max` 50 by default, up to 100, `pageToken`) or up to 100 `ids`. Repeat with the returned `nextCursor` as `pageToken`. Add `relabel: true` to also remove managed labels the new decision didn't pick. Follows dry-run mode. |
 | `POST /api/labels` | Plans label colors and visibility. `apply: true` applies the plan; `hideUnmanaged: true` also hides undeclared labels. |
-| `POST /api/cleanup` | Runs cleanup now. Returns only a preview while dry-run mode is on or cleanup is off. |
+| `POST /api/cleanup` | Runs [cleanup](./rules.md#cleanup) now. Previews matches if cleanup or Trash is disabled, or if dry-run is on. |
 
 ```sh
 curl -X POST https://<your-domain>/api/backfill \

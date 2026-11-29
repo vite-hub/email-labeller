@@ -56,4 +56,4 @@ Both settings are validated in [`server/lib/settings.ts`](../server/lib/settings
 
 Define cleanup rules under `cleanup` with `label` and `olderThan` in days. The cleanup schedule in [`server/schedules/cleanup.ts`](../server/schedules/cleanup.ts) runs daily at 04:00 UTC when `LABELLER_CLEANUP_ENABLED=true` and `LABELLER_DRY_RUN=false`.
 
-Cleanup keeps starred mail and trashes up to 500 messages per rule per run. Older matches go on the next run.
+Both scheduled and manual cleanup require `LABELLER_TRASH_ENABLED=true` to move mail to Trash. Manual cleanup previews matches if cleanup or Trash is disabled, or if dry-run is on. When enabled to move mail, cleanup keeps starred mail and trashes up to 500 messages per rule per run. Older matches go on the next run.

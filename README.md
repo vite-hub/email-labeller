@@ -33,17 +33,19 @@ This path deploys to Cloudflare Workers, the main host. You need Node.js 24.15+,
    cp .env.example .env
    ```
 
-2. **Create a Google Cloud OAuth client.** In the [Google Cloud console](https://console.cloud.google.com), create or pick a project and enable the **Gmail API**. Under Google Auth Platform → **OAuth consent screen**, an already published screen works as is. Otherwise choose **External**, add the `https://www.googleapis.com/auth/gmail.modify` scope, and **publish** the app. Skip test users: in Testing, Google expires refresh tokens after seven days. Under **Clients**, create a **Web application** client with the redirect URI `https://<your-domain>/_vitehub/connections/callback`, plus `http://127.0.0.1:4799/callback` if you also connect locally.
+2. **Create a Google Cloud OAuth client.** In the [Google Cloud console](https://console.cloud.google.com), create or pick a project and enable the **Gmail API**. In Google Auth Platform, choose **External** if you're setting up a new consent screen. Under **Data Access**, check that `https://www.googleapis.com/auth/gmail.modify` is listed and add it if missing, even for a published app. Under **Audience**, select **Publish app** unless the app is already **In production**. Skip test users: in Testing, Google expires refresh tokens after seven days. Under **Clients**, create a **Web application** client with the redirect URI `https://<your-domain>/_vitehub/connections/callback`, plus `http://127.0.0.1:4799/callback` if you also connect locally.
 
 3. **Fill in `.env`.** Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `TYPESAFE_API_KEY`, a generated `VITEHUB_CONNECTIONS_KEY`, and a generated `VITEHUB_SECRET`. Keep a copy of `VITEHUB_CONNECTIONS_KEY`, because a new key means connecting Google again. Generator commands and all options are in [`.env.example`](./.env.example).
 
-4. **Create Cloudflare resources.** Run these commands, then put `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_KV_NAMESPACE_ID`, `CLOUDFLARE_D1_DATABASE_ID`, and optionally `CLOUDFLARE_WORKER_DOMAIN` in `.env`:
+4. **Create Cloudflare resources.** Before running these commands, set `CLOUDFLARE_ACCOUNT_ID` in `.env` and export the same account ID in your shell so all three commands target that account:
 
    ```sh
    pnpm exec wrangler kv namespace create email-labeller
    pnpm exec wrangler d1 create email-labeller
    pnpm vitehub provision run --host cloudflare
    ```
+
+   Save the resulting `CLOUDFLARE_KV_NAMESPACE_ID` and `CLOUDFLARE_D1_DATABASE_ID` in `.env`, and set `CLOUDFLARE_WORKER_DOMAIN` if you're using a custom domain.
 
 5. **Build, set secrets, and deploy.**
 
@@ -58,7 +60,7 @@ This path deploys to Cloudflare Workers, the main host. You need Node.js 24.15+,
 
 6. **Link the Console and connect Google.** Add your deployed URL in the [ViteHub Console](https://console.vitehub.dev), replace the `VITEHUB_CONSOLE_KEY_*` var in [`nitro.config.ts`](./nitro.config.ts) with the public key it shows, and redeploy. Open **Connections**, select **Connect** on `google`, and accept the consent screen. On Google's unverified-app warning, choose **Advanced**, then **Go to `<app>` (unsafe)**.
 
-7. **Preview, then turn off dry-run.** Run **preview** from the Console's **labeller** section or via [CLI or API](./docs/admin.md). Once the decisions look right, set `LABELLER_DRY_RUN=false` in `.env`, rebuild, and run `pnpm run deploy`. The first poll saves Gmail's current position and labels new mail from then on.
+7. **Preview, then turn off dry-run.** Run **preview** from the Console's **labeller** section or via [CLI or API](./docs/admin.md). Once the decisions look right, set `LABELLER_DRY_RUN=false` in `.env`, rebuild, and run `pnpm run deploy`. Polling starts after you connect Google and advances Gmail's cursor even in dry-run mode. Use [backfill](./docs/admin.md#admin-actions) after going live to process mail that polling already covered during dry-run.
 
 ## Labels and rules
 
@@ -90,8 +92,8 @@ Three settings guard Gmail, and all start in the safe position:
 | Setting | Default | Set it to |
 | --- | --- | --- |
 | `LABELLER_DRY_RUN` | `true` | `false` to apply decisions. While it's `true`, nothing changes in Gmail. |
-| `LABELLER_TRASH_ENABLED` | `false` | `true` to let rules with `trash: true` trash mail. Otherwise those rules still label. |
-| `LABELLER_CLEANUP_ENABLED` | `false` | `true` to run the daily cleanup. |
+| `LABELLER_TRASH_ENABLED` | `false` | `true` to let rules with `trash: true` and cleanup move mail to Trash. Otherwise those rules still label and cleanup only previews. |
+| `LABELLER_CLEANUP_ENABLED` | `false` | `true` to run the daily cleanup when dry-run is off. Cleanup also requires Trash to be enabled to move mail. |
 
 ## Docs
 
