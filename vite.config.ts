@@ -91,7 +91,10 @@ export default defineConfig({
       workflow: false,
       ...hostOptions[host as typeof hosts[number]],
     }),
-    nitro({ replace: { __LABELLER_VERCEL__: JSON.stringify(host === 'vercel') } }) as never,
+    nitro({ replace: {
+      __LABELLER_VERCEL__: JSON.stringify(host === 'vercel'),
+      __LABELLER_CLOUDFLARE__: JSON.stringify(host === 'cloudflare'),
+    } }) as never,
     labellerOperations,
   ],
 })

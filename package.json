@@ -14,7 +14,8 @@
     "typecheck": "tsc --noEmit",
     "preview": "vite preview",
     "deploy": "node --env-file-if-exists=.env scripts/deploy.mjs",
-    "test": "node --test test/preview.test.mjs"
+    "test": "node --test test/preview.test.mjs",
+    "test:node": "node --test test/node-journal.test.mjs"
   },
   "dependencies": {
     "@vercel/functions": "^3.12.0",

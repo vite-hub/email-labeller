@@ -6,6 +6,7 @@ import { defineAgentInvocations, type AgentInvocationStore } from 'vite-hub/agen
 import { safeFailure } from './failures.ts'
 
 declare const __LABELLER_VERCEL__: boolean
+declare const __LABELLER_CLOUDFLARE__: boolean
 
 function tokenUsage(value: unknown) {
   const totals = usageNode(value, false)
@@ -61,6 +62,10 @@ function journalStore(): AgentInvocationStore {
 }
 
 async function selectStore() {
+  // On Cloudflare the default journal is the `DB` D1 binding, which is the app Database. Returning before the libSQL
+  // import keeps the libSQL client out of the Worker.
+  const cloudflare = typeof __LABELLER_CLOUDFLARE__ !== 'undefined' && __LABELLER_CLOUDFLARE__
+  if (cloudflare) return createDatabaseAgentInvocationStore()
   const vercel = typeof __LABELLER_VERCEL__ !== 'undefined' && __LABELLER_VERCEL__
   if (vercel && !process.env.VITEHUB_AGENT_INVOCATIONS_DATABASE_URL?.trim()) return createDatabaseAgentInvocationStore()
 
