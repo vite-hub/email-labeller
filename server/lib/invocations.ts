@@ -1,3 +1,4 @@
+// doctor-disable-next-line vitehub/no-internal-imports -- ViteHub has no public path for defaultAgentInvocationsDatabase yet; the journal store needs it to pick libSQL or the app Database.
 import { defaultAgentInvocationsDatabase } from '@vite-hub/agent/internal/default-invocations-core'
 import { resolveDefaultAgentInvocations } from '@vite-hub/agent/invocations/app'
 import { createDatabaseAgentInvocationStore } from 'vite-hub/agent/invocations/database'

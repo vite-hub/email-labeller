@@ -34,6 +34,7 @@ export default defineAgent({
   messages: { transcripts: false },
   invocations: labellerInvocations(),
   options,
+  // doctor-disable-next-line typescript/boundaries/no-inherited-key-lookup -- LABELLER_GATEWAY is a valibot picklist of exactly the keys of `gateways`.
   driver: { gateway: gateways[settings.LABELLER_GATEWAY]() },
   hooks: {
     // Runs after the preset's hook has labelled the message, on the poll and on backfills (server/lib/replay.ts).
