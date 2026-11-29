@@ -16,6 +16,7 @@ const gateways = {
   // Cloudflare AI Gateway with a `typesafe` custom provider: CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_AI_GATEWAY_ID, TYPESAFE_API_KEY
   cloudflare: () => cloudflare(),
 }
+const gatewayName: keyof typeof gateways = settings.LABELLER_GATEWAY
 
 const options = {
   ...config,
@@ -34,8 +35,7 @@ export default defineAgent({
   messages: { transcripts: false },
   invocations: labellerInvocations(),
   options,
-  // doctor-disable-next-line typescript/boundaries/no-inherited-key-lookup -- LABELLER_GATEWAY is a valibot picklist of exactly the keys of `gateways`.
-  driver: { gateway: gateways[settings.LABELLER_GATEWAY]() },
+  driver: { gateway: gateways[gatewayName]() },
   hooks: {
     // Runs after the preset's hook has labelled the message, on the poll and on backfills (server/lib/replay.ts).
     async 'agent:finish'({ message, result, input }) {
