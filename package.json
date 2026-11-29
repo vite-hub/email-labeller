@@ -12,6 +12,7 @@
     "build": "vite build",
     "labels:sync": "node --env-file-if-exists=.env scripts/sync-labels.mjs",
     "typecheck": "tsc --noEmit",
+    "doctor": "vite-doctor . --config doctor.config.ts --no-cache --severity warn --max-warnings 0",
     "preview": "vite preview",
     "deploy": "node --env-file-if-exists=.env scripts/deploy.mjs",
     "test": "node --test test/preview.test.mjs",
@@ -31,7 +32,6 @@
     "@vite-hub/webhooks": "https://pkg.pr.new/vite-hub/vitehub/@vite-hub/webhooks@73eeef4",
     "advocaat": "^0.0.6",
     "drizzle-orm": "1.0.0-rc.6",
-    "h3": "2.0.8",
     "nitro": "3.0.261103-rc",
     "unstorage": "2.0.0-beta.0",
     "valibot": "^1.5.0",
@@ -42,6 +42,7 @@
     "@types/node": "^24.19.2",
     "drizzle-kit": "1.0.0-rc.6",
     "typescript": "^7.0.2",
+    "vite-doctor": "0.1.5",
     "wrangler": "^4.152.0"
   },
   "license": "MIT"

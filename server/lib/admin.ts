@@ -1,6 +1,6 @@
 import { gmail, pollGmailChannel, syncGmailChannel } from 'vite-hub/channels/adapters'
 import config from '../../labeller.config'
-import { gmailChannel } from '../agents/labeller'
+import labeller from '../agents/labeller'
 import { gmailClient } from './gmail'
 import type { BackfillInput, LabelsInput, PreviewInput } from './inputs'
 import { replay } from './replay'
@@ -15,7 +15,7 @@ export const backfill = (input: BackfillInput) => replay(input)
 
 /** Reads new mail now instead of waiting for the next push or poll. */
 export async function sync() {
-  await pollGmailChannel(gmailChannel)
+  await pollGmailChannel(labeller.channels.gmail)
   return { synced: true }
 }
 

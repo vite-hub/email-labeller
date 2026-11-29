@@ -1,4 +1,4 @@
-import { defineEventHandler, readValidatedBody } from 'h3'
+import { defineEventHandler, readValidatedBody } from 'nitro/h3'
 import * as v from 'valibot'
 import { requireServiceToken } from 'vite-hub/env'
 import { preview } from '../lib/admin'

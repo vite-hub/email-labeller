@@ -17,8 +17,9 @@ import type { OperationContributingPlugin } from 'vite-hub/operations'
  * and the Webhooks deliveries table, which the migration in server/databases/default/migrations creates.
  */
 const hosts = ['cloudflare', 'vercel', 'node'] as const
+const isHost = (value: string): value is typeof hosts[number] => hosts.some(name => name === value)
 const host = process.env.LABELLER_HOST || 'cloudflare'
-if (!hosts.includes(host as never)) throw new Error(`LABELLER_HOST must be ${hosts.join(', ')}, not "${host}"`)
+if (!isHost(host)) throw new Error(`LABELLER_HOST must be ${hosts.join(', ')}, not "${host}"`)
 // Cloudflare settings that the build reads: `.env` locally, build variables in Workers Builds.
 const deployment = loadEnv('production', process.cwd(), '')
 
@@ -72,7 +73,7 @@ const labellerOperations = {
 export default defineConfig({
   plugins: [
     vitehub({
-      host: host as typeof hosts[number],
+      host,
       env: {
         server: {
           // The `google` Connection's OAuth client (server/connections/google.ts). The Gmail Channel reads its push
@@ -89,12 +90,12 @@ export default defineConfig({
       console: true,
       schedule: host === 'node' ? { runtime: { driver: 'process' } } : true,
       workflow: false,
-      ...hostOptions[host as typeof hosts[number]],
+      ...hostOptions[host],
     }),
     nitro({ replace: {
       __LABELLER_VERCEL__: JSON.stringify(host === 'vercel'),
       __LABELLER_CLOUDFLARE__: JSON.stringify(host === 'cloudflare'),
-    } }) as never,
+    } }),
     labellerOperations,
   ],
 })

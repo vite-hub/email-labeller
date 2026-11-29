@@ -16,6 +16,7 @@ const gateways = {
   // Cloudflare AI Gateway with a `typesafe` custom provider: CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_AI_GATEWAY_ID, TYPESAFE_API_KEY
   cloudflare: () => cloudflare(),
 }
+const gatewayName: keyof typeof gateways = settings.LABELLER_GATEWAY
 
 const options = {
   ...config,
@@ -28,28 +29,21 @@ const options = {
   client: gmailClient,
 }
 
-const agent = defineAgent({
+export default defineAgent({
   extends: labeller,
   runtime: false,
   messages: { transcripts: false },
   invocations: labellerInvocations(),
   options,
-  driver: { gateway: gateways[settings.LABELLER_GATEWAY]() },
+  driver: { gateway: gateways[gatewayName]() },
   hooks: {
     // Runs after the preset's hook has labelled the message, on the poll and on backfills (server/lib/replay.ts).
     async 'agent:finish'({ message, result, input }) {
       if (message?.channel !== 'gmail' || input.dryRun || settings.LABELLER_DRY_RUN) return
+      // SAFETY: The Gmail Channel puts its validated GmailMessage in `message.data`, which has `id` and `threadId`.
       const data = message.data as { id: string, threadId: string }
       const effect = labelEffect(result, options)
       if (effect) await sendMailEvent(mailLabelled(data, effect))
     },
   },
 })
-
-export default agent
-
-// The preset defines the Channel; its type leaves `channels` optional.
-const channel = agent.channels?.gmail
-if (!channel) throw new TypeError('The labeller preset defines no Gmail Channel.')
-/** The poll Schedule, `/api/sync`, and `/api/health` read this Channel. */
-export const gmailChannel = channel

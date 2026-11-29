@@ -7,6 +7,7 @@ Labels Maxi's Gmail on a Cloudflare Worker at https://email-labeller.onmax.me. T
 - Jev decides labels. Never pick labels by hand. If Jev gets something wrong, improve the label descriptions in `labeller.config.ts`, deploy, and backfill the affected messages with `relabel: true`. `api preview` shows Jev's choice and probability for each message.
 - Change Gmail through the Worker's admin actions (the `api` endpoints below, or the `vitehub labeller` Operations), not directly. They apply the same rules and Jev as production.
 - Gmail allows a limited number of API calls per minute, shared with the live Worker. Send work in batches and wait when you get a 403.
+- Run `pnpm run doctor` before pushing; CI fails on any vite-doctor warning. It reads `.vitehub/`, so build first.
 
 ## Access
 

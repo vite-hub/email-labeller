@@ -1,9 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import * as v from 'valibot'
 import type { GmailClient } from 'vite-hub/channels/adapters'
 import { useConnection } from 'vite-hub/connections/server'
 
 const gmailApi = 'https://gmail.googleapis.com/gmail/v1/users/me/'
 // The messages that Gmail moved to Trash in the current `recordTrashed()` run.
+const gmailError = v.object({ error: v.object({ message: v.string() }) })
 const trashedMessages = new AsyncLocalStorage<Set<string>>()
 
 /**
@@ -27,7 +29,8 @@ export const gmailClient: GmailClient = async ({ method, path, query, body }) =>
   const json: unknown = text ? JSON.parse(text) : {}
   if (!response.ok) {
     // Gmail's reason can quote the request, so only the log gets it. The error reaches health, the journal, and alerts.
-    const reason = (json as { error?: { message?: string } }).error?.message ?? response.statusText
+    const parsed = v.safeParse(gmailError, json)
+    const reason = parsed.success ? parsed.output.error.message : response.statusText
     console.error(`[gmail] ${method} ${url.pathname}: ${response.status} ${reason}`)
     throw Object.assign(new Error(`Gmail ${method} ${url.pathname} answered ${response.status}`), { code: 'GMAIL_REQUEST_FAILED', status: response.status })
   }
@@ -40,8 +43,8 @@ export const gmailClient: GmailClient = async ({ method, path, query, body }) =>
  * Runs `run` and returns, with its result, the IDs of the messages that Gmail confirmed it moved to Trash during the run.
  * Each run keeps its own IDs, also while runs overlap.
  */
-export async function recordTrashed<T>(run: () => Promise<T>) {
+export async function recordTrashed<T>(run: () => Promise<T>): Promise<{ result: T, trashed: ReadonlySet<string> }> {
   const trashed = new Set<string>()
   const result = await trashedMessages.run(trashed, run)
-  return { result, trashed: trashed as ReadonlySet<string> }
+  return { result, trashed }
 }

@@ -1,4 +1,4 @@
-import { defineEventHandler } from 'h3'
+import { defineEventHandler } from 'nitro/h3'
 import { requireServiceToken } from 'vite-hub/env'
 import { cleanup } from '../lib/cleanup'
 
