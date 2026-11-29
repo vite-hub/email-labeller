@@ -10,7 +10,7 @@
 
 Email labeller labels new Gmail Inbox messages, on Cloudflare Workers, Vercel, or in one Docker container. Your rules run first. When no rule matches, [Jev](https://typesafe.ai), TypeSafe's classification model, picks one of your labels from their descriptions and says how sure it is. Rules can also archive, mark as read, star, or trash, and a daily cleanup trashes old labelled mail. It starts in dry-run mode and changes nothing in Gmail until you turn that off.
 
-[How it works](#how-it-works) · [Setup](#setup) · [Jev gateway](#jev-gateway) · [Labels and rules](#labels-and-rules) · [Deploy](#deploy) · [Console](#console) · [Admin API](#admin-api) · [Cost](#cost) · [Limits](#limits)
+[How it works](#how-it-works) · [Setup](#setup) · [Jev gateway](#jev-gateway) · [Labels and rules](#labels-and-rules) · [Deploy](#deploy) · [Webhooks](#webhooks) · [Console](#console) · [Admin API](#admin-api) · [Cost](#cost) · [Limits](#limits)
 
 An independent project by [@onmax](https://github.com/onmax), built on [ViteHub](https://vitehub.dev).
 
@@ -24,7 +24,7 @@ Cron every 5 minutes ───────────────────�
 Cron daily at 04:00 UTC -> trash labelled mail older than its cleanup age
 ```
 
-The app calls the Gmail API through a ViteHub [Connection](https://vitehub.dev/docs/connections) named `google` ([`server/connections/google.ts`](./server/connections/google.ts)). You connect your mailbox once, from the Console or the CLI, and the Connection keeps the grant encrypted in the app's Database, refreshes the access token, and records each change it makes to Gmail. Jev runs through TypeSafe directly, or through Vercel or Cloudflare AI Gateway ([Jev gateway](#jev-gateway)). It sees a message only when no rule matches, and gets its headers, its current labels, and the first 1,000 characters of its plain-text body (`LABELLER_BODY_LIMIT`). ViteHub owns Gmail parsing, history, retries, and message actions. Its Gmail Channel keeps the history cursor and mailbox lock in a Cloudflare Durable Object, a libSQL database on Vercel, or a SQLite file in Docker. The Database is D1 on Cloudflare, the same libSQL database on Vercel, and a SQLite file in Docker. It also keeps the Agent's Invocation journal, which holds metadata such as statuses and timings, not mail content. Admin previews and backfills do not write one.
+The app calls the Gmail API through a ViteHub [Connection](https://vitehub.dev/docs/connections) named `google` ([`server/connections/google.ts`](./server/connections/google.ts)). You connect your mailbox once, from the Console or the CLI, and the Connection keeps the grant encrypted in the app's Database, refreshes the access token, and records each change it makes to Gmail. Jev runs through TypeSafe directly, or through Vercel or Cloudflare AI Gateway ([Jev gateway](#jev-gateway)). It sees a message only when no rule matches, and gets its headers, its current labels, and the first 1,000 characters of its plain-text body (`LABELLER_BODY_LIMIT`). ViteHub owns Gmail parsing, history, retries, and message actions. Its Gmail Channel keeps the history cursor and mailbox lock in a Cloudflare Durable Object, a libSQL database on Vercel, or a SQLite file in Docker. The Database is D1 on Cloudflare, the same libSQL database on Vercel, and a SQLite file in Docker. The Agent's Invocation journal uses the app's Database on Cloudflare and Vercel by default and keeps its separate configured file in Docker. New records hold metadata such as statuses and timings, not mail content or raw provider errors. Admin previews and backfills do not write journal records.
 
 ## Setup
 
@@ -121,7 +121,7 @@ Three settings guard Gmail, and all start in the safe position:
 
 ### Cloudflare Workers
 
-The Worker uses KV, a D1 database for the Connection, two Cron Triggers, and a SQLite Durable Object for the Gmail Channel's state. Create a KV namespace and a D1 database named `email-labeller`, and put their IDs in `.env` as `CLOUDFLARE_KV_NAMESPACE_ID` and `CLOUDFLARE_D1_DATABASE_ID`, next to `CLOUDFLARE_ACCOUNT_ID` and, optionally, `CLOUDFLARE_WORKER_DOMAIN`. The Connection creates its tables on first use, so there are no migrations. Then build, set the secrets, and deploy:
+The Worker uses KV, a D1 database for the Connection, two Cron Triggers, and a SQLite Durable Object for the Gmail Channel's state. Create a KV namespace and a D1 database named `email-labeller`, and put their IDs in `.env` as `CLOUDFLARE_KV_NAMESPACE_ID` and `CLOUDFLARE_D1_DATABASE_ID`, next to `CLOUDFLARE_ACCOUNT_ID` and, optionally, `CLOUDFLARE_WORKER_DOMAIN`. The Connection creates its tables on first use. The Webhooks deliveries table comes from the migration in [`server/databases/default/migrations`](./server/databases/default/migrations), which `pnpm run deploy` applies. [Webhooks](#webhooks) also needs a Cloudflare Queue: `pnpm vitehub provision run --host cloudflare` creates it, or create the queue that `queues.producers` in `.output/server/wrangler.json` names after a build. Then build, set the secrets, and deploy:
 
 ```sh
 pnpm exec wrangler kv namespace create email-labeller
@@ -136,7 +136,7 @@ pnpm run deploy
 
 Then connect Google from the [Console](#console). Until you do, `/api/health` reports the failed syncs. The first Channel poll saves Gmail's current position and labels only mail that arrives after it. Use [backfill](#admin-api) for older mail.
 
-The build copies the other settings from `.env` into the Worker config, so rebuild and redeploy after changing them. Secrets stay on the Worker across deploys. `pnpm run deploy` refuses a build without `GOOGLE_CLIENT_ID` or the D1 database.
+The build copies the other settings from `.env` into the Worker config, so rebuild and redeploy after changing them. Secrets stay on the Worker across deploys. `pnpm run deploy` refuses a build without `GOOGLE_CLIENT_ID` or the D1 database, and stops when the Queue doesn't exist or Wrangler can't check it. It applies pending D1 migrations before it deploys.
 
 To deploy every push to `main`, connect the repository in **Workers Builds** with the build command `pnpm build` and the deploy command `pnpm run deploy`, and add the non-secret settings from `.env` as build variables. Or deploy from GitHub Actions: add them as repository variables, a `CLOUDFLARE_API_TOKEN` secret, and the variable `DEPLOY_ENABLED=true`. Unset `LABELLER_*` variables fall back to their safe defaults, so set `LABELLER_DRY_RUN=false` there too.
 
@@ -147,13 +147,15 @@ On Vercel, the labeller runs as Vercel Functions, the two Schedules are Vercel C
 1. Create a libSQL database, such as on [Turso](https://turso.tech) (`turso db create email-labeller`, then `turso db show --url` and `turso db tokens create`).
 2. Create a Vercel project from your copy of the repository. Set the build command to `LABELLER_HOST=vercel pnpm build`, or add `LABELLER_HOST=vercel` as an environment variable.
 3. Add the environment variables from `.env`, plus `VITEHUB_AGENT_STATE_URL` and `VITEHUB_AGENT_STATE_AUTH_TOKEN` for the database, and `CRON_SECRET` (`openssl rand -hex 32`), which Vercel sends to the Schedules. Leave out the `CLOUDFLARE_*` build settings.
-4. Deploy, then connect Google from the [Console](#console).
+4. Enable Vercel Queues on the project, which [Webhooks](#webhooks) sends through.
+5. Create the Webhooks deliveries table: run `LABELLER_HOST=vercel pnpm vitehub database migrate` with `VITEHUB_AGENT_STATE_URL` and `VITEHUB_AGENT_STATE_AUTH_TOKEN` set. Without `LABELLER_HOST=vercel`, the command migrates a local SQLite file instead.
+6. Deploy, then connect Google from the [Console](#console).
 
 The five-minute poll needs **Vercel Pro**: Hobby runs a cron job at most once a day and refuses the deployment. On Hobby, turn on [instant delivery](#instant-delivery) and change the poll's `cron` in [`server/schedules/gmail.ts`](./server/schedules/gmail.ts) to once a day, such as `'30 4 * * *'`. That daily poll then renews the Gmail watch and picks up missed pushes.
 
 ### Docker
 
-The image runs the labeller as one Node process. The Gmail cursor and lock, KV, and the Database with the Connection and the Invocation journal live in `/app/.data`, and the Schedules run on a timer inside the process. Fill in `.env` (the Cloudflare settings at its end don't apply), then:
+The image runs the labeller as one Node process. The Gmail cursor and lock, KV, the Database with the Connection, the separate Invocation journal (`VITEHUB_AGENT_INVOCATIONS_DATABASE_URL`, `file:.data/agent-invocations.sqlite` by default), and the Webhooks Queue live in `/app/.data`. The Schedules run on a timer inside the process. The server applies the Database migration when it starts; the existing Invocation journal stays in place. Fill in `.env` (the Cloudflare settings at its end don't apply), then:
 
 ```sh
 docker compose up -d
@@ -176,6 +178,40 @@ Instant delivery is optional. Without it the labeller checks Gmail every five mi
 The labeller starts the Gmail watch on its next poll and renews it before it expires. ViteHub rejects pushes without a valid Google-signed token and shares a mailbox lock and cursor between push and polling. If Cloudflare Access protects your domain, let the webhook path through it: Pub/Sub can't sign in, and the Channel checks Google's token itself.
 
 ViteHub builds before `5178f7d` served the webhook at `/api/_vitehub/agents/labeller/webhooks/gmail`. If your subscription still sends there, deploy first, then change the subscription's push endpoint and the Access bypass path to the new URL. Keep the same audience: `gcloud pubsub subscriptions modify-push-config` sets the audience to the endpoint unless you pass `--push-auth-token-audience`. Until you change it, the five-minute poll keeps labelling new mail.
+
+## Webhooks
+
+The labeller can tell you what it did, and when it fails, through two signed [ViteHub Webhooks](https://vitehub.dev/docs/webhooks). Each is off until you set both of its variables.
+
+| Webhook | Variables | Events |
+| --- | --- | --- |
+| `mail` ([`server/webhooks/mail.ts`](./server/webhooks/mail.ts)) | `LABELLER_WEBHOOK_URL`, `LABELLER_WEBHOOK_SECRET` | `mail.labelled`, `cleanup.completed` |
+| `alerts` ([`server/webhooks/alerts.ts`](./server/webhooks/alerts.ts)) | `LABELLER_ALERTS_WEBHOOK_URL`, `LABELLER_ALERTS_WEBHOOK_SECRET` | `invocation.failed`, `schedule.failed` |
+
+Each request is a JSON `POST` with the event name in `x-vitehub-event` and an HMAC-SHA256 of the raw body, keyed with the secret, in `x-hub-signature-256` (`sha256=<hex>`), as GitHub signs its webhooks. A receiver that doesn't answer 2xx within 10 seconds gets the delivery again, up to 4 attempts. Every body has a `text` line for chat apps. `mail` bodies carry IDs and labels, never a subject, a sender, or message content.
+
+| Event | When | Body |
+| --- | --- | --- |
+| `mail.labelled` | A live sync or backfill applies a label. Previews and dry-run mode send nothing. | `messageId`, `threadId`, `label`, `rule` (`null` when Jev chose), `confidence` (Jev's, `null` for a rule), `archived`, `trashed`, `text` |
+| `cleanup.completed` | Cleanup moves at least one message to Trash. The counts are the messages Gmail confirmed it moved, not the matches. | `trashed`, `rules` (`[{ rule, trashed }]`), `text` |
+| `invocation.failed` | The Agent fails on a message. | `agent`, `invocationId`, `error` (`{ message, code? }`), `failedAt`, `text` |
+| `schedule.failed` | The poll or cleanup Schedule throws. | `schedule`, `runId`, `error` (`{ message, code? }`), `failedAt`, `text` |
+
+An alert's `error` never carries the provider's error text, because Gmail's and Jev's errors can quote the message they were given. `error.message` is the error's code or class name and its HTTP status, such as `GMAIL_REQUEST_FAILED (HTTP 500)`. The full error goes to the server log only.
+
+`alerts` waits for a minute without new failures and then sends the last one, so a Gmail outage sends one alert per minute of quiet, not one per poll. `x-vitehub-events` counts the failures it stands for.
+
+To post into Slack, use a Slack incoming webhook URL. For Discord, add `/slack` to the end of the channel's webhook URL. Both read the `text` field. Neither checks the signature, so the secret only has to be set.
+
+Before deploying:
+
+- **Cloudflare:** create the Queue with `pnpm vitehub provision run --host cloudflare`, or `pnpm exec wrangler queues create email-labeller-queue--766974656875622d776562686f6f6b73` (the name is `queues.producers` in `.output/server/wrangler.json`). `pnpm run deploy` applies the D1 migration. Set the variables as Worker secrets: `pnpm exec wrangler secret put LABELLER_WEBHOOK_URL --config .output/server/wrangler.json`, and the same for the other three.
+- **Vercel:** enable Vercel Queues on the project, run `LABELLER_HOST=vercel pnpm vitehub database migrate` with `VITEHUB_AGENT_STATE_URL` and `VITEHUB_AGENT_STATE_AUTH_TOKEN` set, and add the variables to the project's environment.
+- **Docker:** add the variables to `.env`. The server applies the migration to its SQLite file when it starts, and keeps the Queue in `/app/.data`.
+
+`pnpm vitehub webhooks` lists the webhooks and their deliveries, sends a test delivery, and sends a waiting alert now. Delivery bodies stay in the app's Database.
+
+On Vercel, the Cron Job functions that run the poll and cleanup Schedules don't load the app's Webhooks, so only mail labelled by push or a backfill sends `mail.labelled`, only cleanup run from the Console or `/api/cleanup` sends `cleanup.completed`, and a failing Schedule sends no `schedule.failed`. Use Cloudflare or Docker if you need every event.
 
 ## Console
 
@@ -236,7 +272,7 @@ Preview and backfill responses contain ViteHub replay counts, item IDs and statu
 - Polling and push use the Gmail Channel mailbox lock. The Channel owns retry and skipped-message state.
 - A message that fails three syncs is skipped and listed in `/api/health`. Backfill its ID to retry.
 - Changing rules or label descriptions affects new mail only. Backfill with `relabel: true` to redo old mail.
-- The project pins a Nitro release candidate and a ViteHub main preview, `c53605e`. `vite-hub` and every `@vite-hub/*` dependency in `package.json` use the same pkg.pr.new build. To move to another build, change the URLs and run `pnpm update vite-hub "@vite-hub/*"`.
+- The project pins a Nitro release candidate and a ViteHub main preview, `73eeef4`. `vite-hub` and every `@vite-hub/*` dependency in `package.json` use the same pkg.pr.new build. To move to another build, change the URLs and run `pnpm update vite-hub "@vite-hub/*"`.
 
 ## License
 

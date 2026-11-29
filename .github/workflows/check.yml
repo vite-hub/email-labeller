@@ -26,10 +26,14 @@ jobs:
           CLOUDFLARE_D1_DATABASE_ID: 00000000-0000-0000-0000-000000000000
       - run: pnpm typecheck
       - run: pnpm test
+      - run: node --test test/invocations.test.mjs
       # The Docker image builds the same app for one Node process.
+      # The Node test signs Console calls for this public URL.
       - run: pnpm build
         env:
           LABELLER_HOST: node
+          LABELLER_PUBLIC_URL: http://labeller.test
+      - run: pnpm test:node
       # The same app as Vercel Functions and Cron Jobs.
       - run: pnpm build
         env:

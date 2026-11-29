@@ -2,7 +2,9 @@ import { defineAgent } from 'vite-hub/agent'
 import { cloudflare, typesafe, vercel } from 'vite-hub/gateways'
 import { labeller } from 'vite-hub/presets/labeller'
 import config from '../../labeller.config'
+import { labelEffect, mailLabelled, sendMailEvent } from '../lib/events'
 import { gmailClient } from '../lib/gmail'
+import { labellerInvocations } from '../lib/invocations'
 import { settings } from '../lib/settings'
 
 // The AI gateway Jev runs through, from LABELLER_GATEWAY. Each reads its own keys when it sends a request.
@@ -15,21 +17,33 @@ const gateways = {
   cloudflare: () => cloudflare(),
 }
 
+const options = {
+  ...config,
+  bodyLimit: settings.LABELLER_BODY_LIMIT,
+  dryRun: settings.LABELLER_DRY_RUN,
+  trashEnabled: settings.LABELLER_TRASH_ENABLED,
+  minConfidence: settings.LABELLER_MIN_CONFIDENCE,
+  maxAttempts: 3,
+  // Gmail calls go through the `google` Connection (server/connections/google.ts).
+  client: gmailClient,
+}
+
 const agent = defineAgent({
   extends: labeller,
   runtime: false,
   messages: { transcripts: false },
-  options: {
-    ...config,
-    bodyLimit: settings.LABELLER_BODY_LIMIT,
-    dryRun: settings.LABELLER_DRY_RUN,
-    trashEnabled: settings.LABELLER_TRASH_ENABLED,
-    minConfidence: settings.LABELLER_MIN_CONFIDENCE,
-    maxAttempts: 3,
-    // Gmail calls go through the `google` Connection (server/connections/google.ts).
-    client: gmailClient,
-  },
+  invocations: labellerInvocations(),
+  options,
   driver: { gateway: gateways[settings.LABELLER_GATEWAY]() },
+  hooks: {
+    // Runs after the preset's hook has labelled the message, on the poll and on backfills (server/lib/replay.ts).
+    async 'agent:finish'({ message, result, input }) {
+      if (message?.channel !== 'gmail' || input.dryRun || settings.LABELLER_DRY_RUN) return
+      const data = message.data as { id: string, threadId: string }
+      const effect = labelEffect(result, options)
+      if (effect) await sendMailEvent(mailLabelled(data, effect))
+    },
+  },
 })
 
 export default agent
