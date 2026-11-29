@@ -1,6 +1,6 @@
 import { defaultAgentInvocationsDatabase } from '@vite-hub/agent/internal/default-invocations-core'
 import { resolveDefaultAgentInvocations } from '@vite-hub/agent/invocations/app'
-import { createDatabaseAgentInvocationStore } from '@vite-hub/agent/invocations/database'
+import { createDatabaseAgentInvocationStore } from 'vite-hub/agent/invocations/database'
 import { usageNode } from '@vite-hub/agent/usage'
 import { defineAgentInvocations, type AgentInvocationStore } from 'vite-hub/agent/server'
 import { safeFailure } from './failures.ts'
@@ -72,7 +72,7 @@ async function selectStore() {
   const journal = resolveDefaultAgentInvocations()
   const database = journal && defaultAgentInvocationsDatabase(journal)
   if (database?.driver === 'libsql') {
-    const { createLibsqlAgentInvocationStore } = await import('@vite-hub/agent/invocations')
+    const { createLibsqlAgentInvocationStore } = await import('vite-hub/agent/invocations')
     return createLibsqlAgentInvocationStore({ client: await database.open(), maxAge: false, maxRecords: false })
   }
   return createDatabaseAgentInvocationStore()

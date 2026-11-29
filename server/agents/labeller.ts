@@ -39,6 +39,7 @@ export default defineAgent({
     // Runs after the preset's hook has labelled the message, on the poll and on backfills (server/lib/replay.ts).
     async 'agent:finish'({ message, result, input }) {
       if (message?.channel !== 'gmail' || input.dryRun || settings.LABELLER_DRY_RUN) return
+      // SAFETY: The Gmail Channel puts its validated GmailMessage in `message.data`, which has `id` and `threadId`.
       const data = message.data as { id: string, threadId: string }
       const effect = labelEffect(result, options)
       if (effect) await sendMailEvent(mailLabelled(data, effect))
