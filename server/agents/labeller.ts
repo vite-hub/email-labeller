@@ -28,7 +28,7 @@ const options = {
   client: gmailClient,
 }
 
-const agent = defineAgent({
+export default defineAgent({
   extends: labeller,
   runtime: false,
   messages: { transcripts: false },
@@ -45,11 +45,3 @@ const agent = defineAgent({
     },
   },
 })
-
-export default agent
-
-// The preset defines the Channel; its type leaves `channels` optional.
-const channel = agent.channels?.gmail
-if (!channel) throw new TypeError('The labeller preset defines no Gmail Channel.')
-/** The poll Schedule, `/api/sync`, and `/api/health` read this Channel. */
-export const gmailChannel = channel

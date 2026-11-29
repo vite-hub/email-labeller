@@ -1,10 +1,10 @@
 import { defineEventHandler } from 'h3'
 import { gmailChannelStatus } from 'vite-hub/channels/adapters'
 import { checkServiceToken } from 'vite-hub/env'
-import { gmailChannel } from '../agents/labeller'
+import labeller from '../agents/labeller'
 
 export default defineEventHandler(async (event) => {
-  const health = await gmailChannelStatus(gmailChannel)
+  const health = await gmailChannelStatus(labeller.channels.gmail)
   if (!health) {
     event.res.status = 503
     return { status: 'unavailable' }
