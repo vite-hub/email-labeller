@@ -1,0 +1,6 @@
+{
+  // The routes use the auto-imports that vite.config.ts declares in server/auto-imports.d.ts.
+  "extends": "../../tsconfig.json",
+  "include": ["**/*.ts", "../auto-imports.d.ts", "../../.vitehub/types/**/*.d.ts", "../../.vitehub/webhooks.d.ts"],
+  "exclude": []
+}

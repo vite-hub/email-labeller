@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url'
 import { nitro } from 'nitro/vite'
+import unimport from 'unimport/unplugin'
 import { defineConfig, loadEnv } from 'vite'
 import { vitehub } from 'vite-hub'
 import { env } from 'vite-hub/env'
@@ -70,7 +71,27 @@ const labellerOperations = {
   vitehub: { operations: [{ module: fileURLToPath(new URL('./server/operations.ts', import.meta.url)), export: 'labellerOperations' }] },
 } satisfies OperationContributingPlugin
 
+// The routes in server/api/ use these without import lines. Other server files keep their imports: ViteHub bundles
+// the Schedules, the Agent, the Connection, and what they load into Vercel functions itself, outside Vite, and the
+// vitehub CLI loads server/operations.ts in Node. See AGENTS.md.
+const serverFile = (path: string) => fileURLToPath(new URL(`./server/${path}`, import.meta.url))
+const fromLib = (file: string, names: string[]) => names.map(name => ({ name, from: `#labeller-lib/${file}`, typeFrom: `./lib/${file}` }))
+const routeImports = unimport.vite({
+  include: ['server/api/**/*.ts'],
+  // Committed, so `pnpm typecheck` works before a build. CI fails when a build changes it.
+  dts: serverFile('auto-imports.d.ts'),
+  imports: [
+    ...['defineEventHandler', 'readValidatedBody'].map(name => ({ name, from: 'nitro/h3' })),
+    ...['checkServiceToken', 'requireServiceToken'].map(name => ({ name, from: 'vite-hub/env' })),
+    { name: 'gmailChannelStatus', from: 'vite-hub/channels/adapters' },
+    ...fromLib('admin', ['backfill', 'labels', 'preview', 'sync']),
+    ...fromLib('cleanup', ['cleanup']),
+    ...fromLib('inputs', ['backfillInput', 'labelsInput', 'previewInput']),
+  ],
+})
+
 export default defineConfig({
+  resolve: { alias: { '#labeller-lib': serverFile('lib') } },
   plugins: [
     vitehub({
       host,
@@ -97,5 +118,6 @@ export default defineConfig({
       __LABELLER_CLOUDFLARE__: JSON.stringify(host === 'cloudflare'),
     } }),
     labellerOperations,
+    routeImports,
   ],
 })
