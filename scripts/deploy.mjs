@@ -16,8 +16,8 @@ if (!config.d1_databases?.some(database => database.binding === 'DB' && database
   throw new Error('Set CLOUDFLARE_D1_DATABASE_ID, then rebuild before deploying')
 }
 
-function wrangler(args) {
-  const result = spawnSync('pnpm', ['exec', 'wrangler', ...args], { stdio: 'inherit' })
+function wrangler(args, options = {}) {
+  const result = spawnSync('pnpm', ['exec', 'wrangler', ...args], { stdio: 'inherit', ...options })
   if (result.error) throw result.error
   return result
 }
@@ -25,9 +25,15 @@ function wrangler(args) {
 // Webhooks sends each delivery through a Cloudflare Queue, and `wrangler deploy` fails on a producer whose Queue
 // doesn't exist.
 for (const { queue } of config.queues?.producers ?? []) {
-  if (wrangler(['queues', 'info', queue, '--config', configPath]).status !== 0) {
-    throw new Error(`Could not verify the Cloudflare Queue ${queue}. See the Wrangler diagnostic above.`)
+  const info = wrangler(['queues', 'info', queue, '--config', configPath], { stdio: 'pipe', encoding: 'utf8' })
+  if (info.status === 0) continue
+  const output = `${info.stdout}${info.stderr}`
+  // Wrangler's words when its lookup by name finds no Queue. Any other failure, such as auth, is Wrangler's to report.
+  if (output.includes(`Queue "${queue}" does not exist.`)) {
+    throw new Error(`The Cloudflare Queue ${queue} does not exist. Create it with \`pnpm exec wrangler queues create ${queue}\` or \`pnpm vitehub provision run --host cloudflare\`, then deploy again`)
   }
+  process.stderr.write(output)
+  throw new Error(`\`wrangler queues info ${queue}\` failed with exit code ${info.status}, so the deploy stopped before it checked that the Queue exists. Wrangler's output is above`)
 }
 // The Webhooks deliveries table, from server/databases/default/migrations. Applied migrations are skipped.
 const migrate = wrangler(['d1', 'migrations', 'apply', 'DB', '--remote', '--config', configPath])

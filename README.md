@@ -136,7 +136,7 @@ pnpm run deploy
 
 Then connect Google from the [Console](#console). Until you do, `/api/health` reports the failed syncs. The first Channel poll saves Gmail's current position and labels only mail that arrives after it. Use [backfill](#admin-api) for older mail.
 
-The build copies the other settings from `.env` into the Worker config, so rebuild and redeploy after changing them. Secrets stay on the Worker across deploys. `pnpm run deploy` refuses a build without `GOOGLE_CLIENT_ID` or the D1 database. It checks the Queue with Wrangler and applies pending D1 migrations before it deploys.
+The build copies the other settings from `.env` into the Worker config, so rebuild and redeploy after changing them. Secrets stay on the Worker across deploys. `pnpm run deploy` refuses a build without `GOOGLE_CLIENT_ID` or the D1 database, and stops when the Queue doesn't exist or Wrangler can't check it. It applies pending D1 migrations before it deploys.
 
 To deploy every push to `main`, connect the repository in **Workers Builds** with the build command `pnpm build` and the deploy command `pnpm run deploy`, and add the non-secret settings from `.env` as build variables. Or deploy from GitHub Actions: add them as repository variables, a `CLOUDFLARE_API_TOKEN` secret, and the variable `DEPLOY_ENABLED=true`. Unset `LABELLER_*` variables fall back to their safe defaults, so set `LABELLER_DRY_RUN=false` there too.
 
