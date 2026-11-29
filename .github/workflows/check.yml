@@ -24,6 +24,8 @@ jobs:
       - run: pnpm build
         env:
           CLOUDFLARE_D1_DATABASE_ID: 00000000-0000-0000-0000-000000000000
+      # The build rewrites the auto-import declarations. A diff means vite.config.ts changed them without a commit.
+      - run: git diff --exit-code server/auto-imports.d.ts
       - run: pnpm typecheck
       - run: pnpm run doctor
       - run: pnpm test

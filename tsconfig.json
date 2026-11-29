@@ -9,5 +9,7 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["vite.config.ts", "nitro.config.ts", "labeller.config.ts", "doctor.config.ts", "server/**/*.ts", ".vitehub/types/**/*.d.ts", ".vitehub/webhooks.d.ts"]
+  "include": ["vite.config.ts", "nitro.config.ts", "labeller.config.ts", "doctor.config.ts", "server/**/*.ts", ".vitehub/types/**/*.d.ts", ".vitehub/webhooks.d.ts"],
+  // server/api/tsconfig.json checks the routes with the auto-import globals, so other server files must import.
+  "exclude": ["server/api", "server/auto-imports.d.ts"]
 }

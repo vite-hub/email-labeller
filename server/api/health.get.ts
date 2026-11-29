@@ -1,6 +1,3 @@
-import { defineEventHandler } from 'nitro/h3'
-import { gmailChannelStatus } from 'vite-hub/channels/adapters'
-import { checkServiceToken } from 'vite-hub/env'
 import labeller from '../agents/labeller'
 
 export default defineEventHandler(async (event) => {
