@@ -10,7 +10,7 @@
 
 Email labeller labels new Gmail Inbox messages on Cloudflare Workers, Vercel, or Docker. Your rules run first. When no rule matches, [Jev](https://typesafe.ai), TypeSafe's classification model, picks one of your labels from their descriptions. Rules can also archive, mark as read, star, or trash, and a daily cleanup trashes old labelled mail. It starts in dry-run mode and changes nothing in Gmail until you turn that off.
 
-[How it works](#how-it-works) · [Setup](#setup) · [Labels and rules](#labels-and-rules) · [Deploy](./docs/deploy.md) · [Rules](./docs/rules.md) · [Admin](./docs/admin.md) · [Webhooks](./docs/webhooks.md)
+[How it works](#how-it-works) · [What it uses](#what-it-uses) · [Setup](#setup) · [Labels and rules](#labels-and-rules) · [Environment](#environment) · [Deploy](./docs/deploy.md) · [Rules](./docs/rules.md) · [Admin](./docs/admin.md) · [Webhooks](./docs/webhooks.md)
 
 An independent project by [@onmax](https://github.com/onmax), built on [ViteHub](https://vitehub.dev).
 
@@ -21,13 +21,28 @@ An independent project by [@onmax](https://github.com/onmax), built on [ViteHub]
 3. In live mode, the labeller applies the label and rule actions, then saves the history cursor.
 4. Daily at 04:00 UTC, cleanup trashes labelled mail older than its configured age.
 
+## What it uses
+
+| ViteHub primitive | Where |
+| --- | --- |
+| [Agent](https://vitehub.dev/docs/agents) and the `labeller` [preset](https://vitehub.dev/docs/presets) | [`server/agents/labeller.ts`](./server/agents/labeller.ts) extends the preset with your [`labeller.config.ts`](./labeller.config.ts). |
+| [Channels](https://vitehub.dev/docs/channels) | The Gmail Channel reads new Inbox mail by polling and, optionally, by push. |
+| [Connections](https://vitehub.dev/docs/connections) | [`server/connections/google.ts`](./server/connections/google.ts) holds the Gmail OAuth grant, encrypted in the Database. |
+| [Gateways](https://vitehub.dev/docs/gateways) | Jev runs through TypeSafe, Vercel AI Gateway, or Cloudflare AI Gateway (`LABELLER_GATEWAY`). |
+| [Schedule](https://vitehub.dev/docs/schedule) | [`server/schedules/gmail.ts`](./server/schedules/gmail.ts) polls every 5 minutes, and [`server/schedules/cleanup.ts`](./server/schedules/cleanup.ts) cleans up daily. |
+| [Webhooks](https://vitehub.dev/docs/webhooks) and [Queue](https://vitehub.dev/docs/queue) | [`server/webhooks/mail.ts`](./server/webhooks/mail.ts) and [`server/webhooks/alerts.ts`](./server/webhooks/alerts.ts) send signed events through a Queue. |
+| [Database](https://vitehub.dev/docs/database) and [KV](https://vitehub.dev/docs/kv) | D1, libSQL, or SQLite files, per host. See [state per host](./docs/deploy.md#state-per-host). |
+| [Env](https://vitehub.dev/docs/env) and Operations | [`vite.config.ts`](./vite.config.ts) declares the Server Env, and [`server/operations.ts`](./server/operations.ts) the admin actions for the Console and the `vitehub` CLI. |
+
 ## Setup
 
 This path deploys to Cloudflare Workers, the main host. You need Node.js 24.15+, pnpm, a Google Cloud project, a [TypeSafe](https://typesafe.ai) API key or another [Jev gateway](./docs/deploy.md#jev-gateway), and a Cloudflare account. For Vercel, Docker, or local testing, see [`docs/deploy.md`](./docs/deploy.md).
 
-1. **Clone and install.** Select **Use this template** on GitHub or clone the repository, then run:
+1. **Copy and install.** Select **Use this template** on GitHub, or copy it without the Git history:
 
    ```sh
+   npx giget@latest gh:vite-hub/email-labeller my-labeller
+   cd my-labeller
    corepack enable
    pnpm install --frozen-lockfile
    cp .env.example .env
@@ -94,6 +109,32 @@ Three settings guard Gmail, and all start in the safe position:
 | `LABELLER_DRY_RUN` | `true` | `false` to apply decisions. While it's `true`, nothing changes in Gmail. |
 | `LABELLER_TRASH_ENABLED` | `false` | `true` to let rules with `trash: true` and cleanup move mail to Trash. Otherwise those rules still label and cleanup only previews. |
 | `LABELLER_CLEANUP_ENABLED` | `false` | `true` to run the daily cleanup when dry-run is off. Cleanup also requires Trash to be enabled to move mail. |
+
+## Environment
+
+[`.env.example`](./.env.example) lists each value with how to generate it. The build reads the Cloudflare values; set the secrets on the Worker with `wrangler secret put`.
+
+| Name | What it unlocks | Required |
+| --- | --- | --- |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | The OAuth client of the `google` Connection. | Yes |
+| `VITEHUB_CONNECTIONS_KEY` | Encrypts the stored Gmail grant. A new key means connecting Google again. | Yes |
+| `VITEHUB_SECRET` | The bearer token of the `/api/*` admin routes. | Yes |
+| `LABELLER_GATEWAY` | `typesafe` (default), `vercel`, or `cloudflare`. See [Jev gateway](./docs/deploy.md#jev-gateway). | No |
+| `TYPESAFE_API_KEY` | Jev through TypeSafe, or through Cloudflare AI Gateway. | With `typesafe` or `cloudflare` |
+| `AI_GATEWAY_API_KEY` | Jev through Vercel AI Gateway. On Vercel, the project's OIDC token works without it. | With `vercel` off Vercel |
+| `CLOUDFLARE_AI_GATEWAY_ID`, `CLOUDFLARE_AI_GATEWAY_TOKEN` | The Cloudflare AI Gateway, and its token when it requires authentication. | With `cloudflare` |
+| `LABELLER_DRY_RUN`, `LABELLER_TRASH_ENABLED`, `LABELLER_CLEANUP_ENABLED` | Changes in Gmail. See the table above. | No |
+| `LABELLER_MIN_CONFIDENCE` | The lowest Jev confidence that applies a label, `0.6` by default. | No |
+| `LABELLER_BODY_LIMIT` | Characters of each body that Jev reads, `1000` by default. | No |
+| `LABELLER_WEBHOOK_URL`, `LABELLER_WEBHOOK_SECRET` | Signed `mail.labelled` and `cleanup.completed` events. See [Webhooks](./docs/webhooks.md). | No |
+| `LABELLER_ALERTS_WEBHOOK_URL`, `LABELLER_ALERTS_WEBHOOK_SECRET` | Signed `invocation.failed` and `schedule.failed` alerts. | No |
+| `GMAIL_PUBSUB_TOPIC`, `GMAIL_PUBSUB_SUBSCRIPTION`, `GMAIL_PUBSUB_AUDIENCE`, `GMAIL_PUBSUB_SERVICE_ACCOUNT` | Labels new mail within seconds. See [Instant delivery](./docs/deploy.md#instant-delivery). | No |
+| `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_KV_NAMESPACE_ID`, `CLOUDFLARE_D1_DATABASE_ID` | The Worker's account, KV namespace, and D1 database. | Cloudflare |
+| `CLOUDFLARE_WORKER_DOMAIN` | A custom domain in place of `workers.dev`. | No |
+| `VITEHUB_AGENT_STATE_URL`, `VITEHUB_AGENT_STATE_AUTH_TOKEN` | The libSQL database for the Gmail cursor and the Database. | Vercel |
+| `CRON_SECRET` | Signs Vercel Cron Jobs calls to the Schedules. | Vercel |
+| `LABELLER_PUBLIC_URL` | The HTTPS origin of the container, read at build time. The Console needs it. | Docker |
+| `VITEHUB_CONSOLE_KEY_*` | The public key of your [Console](https://console.vitehub.dev) link. On Cloudflare it goes in `vars` in [`nitro.config.ts`](./nitro.config.ts). | For the Console |
 
 ## Docs
 
