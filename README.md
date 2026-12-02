@@ -73,7 +73,7 @@ This path deploys to Cloudflare Workers, the main host. You need Node.js 24.15+,
    pnpm run deploy
    ```
 
-6. **Link the Console and connect Google.** Add your deployed URL in the [ViteHub Console](https://console.vitehub.dev), set the `VITEHUB_CONSOLE_KEY_CONSOLE_<ID>` line it shows with `pnpm exec wrangler secret put VITEHUB_CONSOLE_KEY_CONSOLE_<ID> --config .output/server/wrangler.json`, and select **Check connection**. Open **Connections**, select **Connect** on `google`, and accept the consent screen. On Google's unverified-app warning, choose **Advanced**, then **Go to `<app>` (unsafe)**.
+6. **Link the Console and connect Google.** Add your deployed URL in the [ViteHub Console](https://console.vitehub.dev), set the line it shows, such as `VITEHUB_CONSOLE_KEY_CONSOLE_3F9A12BC=<public key>`, as a Worker secret (`pnpm exec wrangler secret put VITEHUB_CONSOLE_KEY_CONSOLE_3F9A12BC --config .output/server/wrangler.json` with your name, then paste the key), and select **Check connection**. Open **Connections**, select **Connect** on `google`, and accept the consent screen. On Google's unverified-app warning, choose **Advanced**, then **Go to `<app>` (unsafe)**.
 
 7. **Preview, then turn off dry-run.** Run **preview** from the Console's **labeller** section or via [CLI or API](./docs/admin.md). Once the decisions look right, set `LABELLER_DRY_RUN=false` in `.env`, rebuild, and run `pnpm run deploy`. Polling starts after you connect Google and advances Gmail's cursor even in dry-run mode. Use [backfill](./docs/admin.md#admin-actions) after going live to process mail that polling already covered during dry-run.
 

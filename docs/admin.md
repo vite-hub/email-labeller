@@ -10,7 +10,7 @@ Open the deployed app in the [ViteHub Console](https://console.vitehub.dev) to s
 
 1. Sign in, select **+** next to **Apps**, and enter your app's URL.
 2. The Console shows a public key line such as `VITEHUB_CONSOLE_KEY_CONSOLE_3F9A12BC=<public key>`. Add it for your host:
-   - **Cloudflare.** Set it as a Worker secret: `pnpm exec wrangler secret put VITEHUB_CONSOLE_KEY_CONSOLE_<ID> --config .output/server/wrangler.json`. The Worker reads it at once, and it stays across deploys.
+   - **Cloudflare.** Set it as a Worker secret: run `pnpm exec wrangler secret put VITEHUB_CONSOLE_KEY_CONSOLE_3F9A12BC --config .output/server/wrangler.json` with your line's name, and paste the public key. The Worker reads it at once, and it stays across deploys.
    - **Vercel.** Add it as an environment variable.
    - **Docker.** Put it in `.env`.
 3. Select **Check connection**. The Console signs every call with its private key, and the app keeps only the public key.
