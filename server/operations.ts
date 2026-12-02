@@ -8,7 +8,7 @@ const admin = () => import('./lib/admin')
 
 /**
  * The labeller's admin actions as Operations: each one is a Console action, a `vitehub labeller <command>` CLI command
- * (`--url https://email-labeller.onmax.me` for production), an MCP tool, and an Agent tool. vite.config.ts contributes
+ * (`--url https://labeller.example.com` for a deployed app), an MCP tool, and an Agent tool. vite.config.ts contributes
  * them. ViteHub's own `channels.status` and `channels.replay` cover health and plain replays.
  */
 export const labellerOperations = [

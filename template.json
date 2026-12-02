@@ -1,0 +1,17 @@
+{
+  "title": "Email labeller",
+  "description": "Labels new Gmail with your rules first and Jev for the rest, on Cloudflare Workers, Vercel, or Docker.",
+  "primitives": [
+    "agent",
+    "presets",
+    "channels",
+    "connections",
+    "gateways",
+    "schedule",
+    "webhooks",
+    "queue",
+    "database",
+    "kv",
+    "env"
+  ]
+}
