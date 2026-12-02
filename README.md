@@ -73,7 +73,7 @@ This path deploys to Cloudflare Workers, the main host. You need Node.js 24.15+,
    pnpm run deploy
    ```
 
-6. **Link the Console and connect Google.** Add your deployed URL in the [ViteHub Console](https://console.vitehub.dev), replace the `VITEHUB_CONSOLE_KEY_*` var in [`nitro.config.ts`](./nitro.config.ts) with the public key it shows, and redeploy. Open **Connections**, select **Connect** on `google`, and accept the consent screen. On Google's unverified-app warning, choose **Advanced**, then **Go to `<app>` (unsafe)**.
+6. **Link the Console and connect Google.** Add your deployed URL in the [ViteHub Console](https://console.vitehub.dev), set the `VITEHUB_CONSOLE_KEY_CONSOLE_<ID>` line it shows with `pnpm exec wrangler secret put VITEHUB_CONSOLE_KEY_CONSOLE_<ID> --config .output/server/wrangler.json`, and select **Check connection**. Open **Connections**, select **Connect** on `google`, and accept the consent screen. On Google's unverified-app warning, choose **Advanced**, then **Go to `<app>` (unsafe)**.
 
 7. **Preview, then turn off dry-run.** Run **preview** from the Console's **labeller** section or via [CLI or API](./docs/admin.md). Once the decisions look right, set `LABELLER_DRY_RUN=false` in `.env`, rebuild, and run `pnpm run deploy`. Polling starts after you connect Google and advances Gmail's cursor even in dry-run mode. Use [backfill](./docs/admin.md#admin-actions) after going live to process mail that polling already covered during dry-run.
 
@@ -134,7 +134,7 @@ Three settings guard Gmail, and all start in the safe position:
 | `VITEHUB_AGENT_STATE_URL`, `VITEHUB_AGENT_STATE_AUTH_TOKEN` | The libSQL database for the Gmail cursor and the Database. | Vercel |
 | `CRON_SECRET` | Signs Vercel Cron Jobs calls to the Schedules. | Vercel |
 | `LABELLER_PUBLIC_URL` | The HTTPS origin of the container, read at build time. The Console needs it. | Docker |
-| `VITEHUB_CONSOLE_KEY_*` | The public key of your [Console](https://console.vitehub.dev) link. On Cloudflare it goes in `vars` in [`nitro.config.ts`](./nitro.config.ts). | For the Console |
+| `VITEHUB_CONSOLE_KEY_CONSOLE_<ID>` | The public key of your [Console](https://console.vitehub.dev) link, from the line the Console shows when you link the app. On Cloudflare, set it as a Worker secret. | For the Console |
 
 ## Docs
 

@@ -19,12 +19,7 @@ export default defineConfig({
       // every Agent state call is its own Durable Object invocation, and those entries filled the Workers Logs quota.
       observability: { enabled: true, logs: { invocation_logs: false } },
       // ViteHub doesn't write Worker vars from Server Env yet, so the non-secret settings are listed here.
-      vars: {
-        ...Object.fromEntries(variables.flatMap(name => deployment[name] ? [[name, deployment[name]]] : [])),
-        // Public key of the console.vitehub.dev link for email-labeller.onmax.me. In your own copy, replace it with the
-        // line that the Console shows when you link your app.
-        VITEHUB_CONSOLE_KEY_CONSOLE_69E3AECB: '_gX0wBcTUEWQ5RU73b94PNTWv0e4bA_TzxvMRwvlXmc',
-      },
+      vars: Object.fromEntries(variables.flatMap(name => deployment[name] ? [[name, deployment[name]]] : [])),
     },
   },
 })
