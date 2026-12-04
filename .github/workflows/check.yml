@@ -27,7 +27,7 @@ jobs:
       # The build rewrites the auto-import declarations. A diff means vite.config.ts changed them without a commit.
       - run: git diff --exit-code server/auto-imports.d.ts
       - run: pnpm typecheck
-      - run: pnpm run doctor
+      - run: pnpm run check:doctor
       - run: pnpm test
       - run: node --test test/invocations.test.mjs
       # The Docker image builds the same app for one Node process.
