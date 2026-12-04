@@ -12,7 +12,7 @@
     "build": "vite build",
     "labels:sync": "node --env-file-if-exists=.env scripts/sync-labels.mjs",
     "typecheck": "vitehub types prepare && tsc --noEmit && tsc --noEmit -p server/api",
-    "doctor": "vite-doctor . --config doctor.config.ts --no-cache --severity warn --max-warnings 0",
+    "check:doctor": "vite-doctor . --config doctor.config.ts --strict --no-cache --max-warnings 0",
     "preview": "vite preview",
     "deploy": "node --env-file-if-exists=.env scripts/deploy.mjs",
     "test": "node --test test/preview.test.mjs",
@@ -43,7 +43,7 @@
     "drizzle-kit": "1.0.0-rc.6",
     "typescript": "^7.0.2",
     "unimport": "^7.0.3",
-    "vite-doctor": "0.1.5",
+    "vite-doctor": "0.3.3",
     "wrangler": "^4.152.0"
   },
   "license": "MIT"
