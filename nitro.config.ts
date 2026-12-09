@@ -15,9 +15,10 @@ export default defineConfig({
   cloudflare: {
     wrangler: {
       ...deployment.CLOUDFLARE_ACCOUNT_ID && { account_id: deployment.CLOUDFLARE_ACCOUNT_ID },
-      // Workers Logs keeps console output searchable in the dashboard and through the API. Invocation logs are off:
+      // Workers Logs keeps console output searchable in the dashboard and through the API. It keeps 10% of requests (Cloudflare
+      // samples per request, so errors are sampled too; `wrangler tail` and the alerts webhook still see every failure). Invocation logs are off:
       // every Agent state call is its own Durable Object invocation, and those entries filled the Workers Logs quota.
-      observability: { enabled: true, logs: { invocation_logs: false } },
+      observability: { enabled: true, logs: { head_sampling_rate: 0.1, invocation_logs: false } },
       // ViteHub doesn't write Worker vars from Server Env yet, so the non-secret settings are listed here.
       vars: Object.fromEntries(variables.flatMap(name => deployment[name] ? [[name, deployment[name]]] : [])),
     },
