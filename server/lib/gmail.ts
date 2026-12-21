@@ -26,7 +26,15 @@ export const gmailClient: GmailClient = async ({ method, path, query, body }) =>
   })
   if (error) throw error
   const text = await response.text()
-  const json: unknown = text ? JSON.parse(text) : {}
+  let json: unknown = {}
+  if (text) {
+    try {
+      json = JSON.parse(text)
+    }
+    catch (parseError) {
+      if (response.ok) throw parseError
+    }
+  }
   if (!response.ok) {
     // Gmail's reason can quote the request, so only the log gets it. The error reaches health, the journal, and alerts.
     const parsed = v.safeParse(gmailError, json)
