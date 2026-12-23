@@ -2,3 +2,10 @@ packages:
   - .
 
 blockExoticSubdeps: false
+
+# The app works without these build scripts, so pnpm skips them without a warning.
+allowBuilds:
+  cpu-features: false
+  esbuild: false
+  ssh2: false
+  workerd: false
