@@ -108,3 +108,19 @@ test('recordTrashed records confirmed trashed IDs and skips failed trash respons
   })
   assert.deepEqual([...trashed], ['msg 1'])
 })
+
+test('recordTrashed records the IDs of a batch that adds TRASH, and of no other or failed batch', async (t) => {
+  t.mock.method(console, 'error', () => {})
+  await setupGoogleConnection(t, (_url, init) => {
+    if (String(init?.body).includes('missing')) return new Response('Not Found', { status: 404, statusText: 'Not Found' })
+    return new Response(null, { status: 204 })
+  })
+  const batch = body => gmailClient({ method: 'POST', path: 'messages/batchModify', body })
+
+  const { trashed } = await recordTrashed(async () => {
+    await batch({ ids: ['m1', 'm2'], addLabelIds: ['TRASH'], removeLabelIds: ['INBOX'] })
+    await batch({ ids: ['m3'], removeLabelIds: ['INBOX'] })
+    await assert.rejects(batch({ ids: ['m4', 'missing'], addLabelIds: ['TRASH'] }), { code: 'GMAIL_REQUEST_FAILED', status: 404 })
+  })
+  assert.deepEqual([...trashed], ['m1', 'm2'])
+})

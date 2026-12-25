@@ -78,6 +78,13 @@ function gmail(method, path, body, query) {
     case 'POST messages/:id/modify':
       writes.push(['modify', id, body.addLabelIds?.map(labelId => labels.find(label => label.id === labelId)?.name)])
       return message
+    // Gmail's documentation does not say what a batch with an unknown ID answers. This fake answers 404 and changes
+    // nothing, so the library falls back to one `trash` request per message.
+    case 'POST messages/:id':
+      if (id !== 'batchModify' || !body.addLabelIds?.includes('TRASH')) break
+      if (body.ids.some(item => trashMissing.has(item))) throw Object.assign(new Error('Requested entity was not found.'), { status: 404 })
+      for (const item of body.ids) writes.push(['trash', item])
+      return {}
     case 'POST messages/:id/trash':
       if (trashMissing.has(id)) throw Object.assign(new Error('Requested entity was not found.'), { status: 404 })
       writes.push(['trash', id])
