@@ -4,9 +4,10 @@ import type { GmailClient } from 'vite-hub/channels/adapters'
 import { useConnection } from 'vite-hub/connections/server'
 
 const gmailApi = 'https://gmail.googleapis.com/gmail/v1/users/me/'
-// The messages that Gmail moved to Trash in the current `recordTrashed()` run.
 const gmailError = v.object({ error: v.object({ message: v.string() }) })
+// The messages that Gmail moved to Trash in the current `recordTrashed()` run.
 const trashedMessages = new AsyncLocalStorage<Set<string>>()
+const trashBatch = v.object({ ids: v.array(v.string()), addLabelIds: v.pipe(v.array(v.string()), v.includes('TRASH')) })
 
 /**
  * Sends the Gmail Channel's requests through the `google` Connection (server/connections/google.ts), which adds and
@@ -42,13 +43,22 @@ export const gmailClient: GmailClient = async ({ method, path, query, body }) =>
     console.error(`[gmail] ${method} ${url.pathname}: ${response.status} ${reason}`)
     throw Object.assign(new Error(`Gmail ${method} ${url.pathname} answered ${response.status}`), { code: 'GMAIL_REQUEST_FAILED', status: response.status })
   }
-  const trashed = /^messages\/([^/]+)\/trash$/.exec(path.replace(/^\/+/, ''))
+  const resource = path.replace(/^\/+/, '')
+  const trashed = /^messages\/([^/]+)\/trash$/.exec(resource)
   if (method === 'POST' && trashed) trashedMessages.getStore()?.add(decodeURIComponent(trashed[1]!))
+  // Cleanup also moves a rule's matches with one `messages/batchModify` request. Gmail answers it with an empty body,
+  // so its IDs count once Gmail answered 2xx. A batch that failed, such as the 404 that makes cleanup fall back to
+  // one request per message, threw above and counts nothing.
+  const batch = v.safeParse(trashBatch, body)
+  if (method === 'POST' && resource === 'messages/batchModify' && batch.success) {
+    for (const id of batch.output.ids) trashedMessages.getStore()?.add(id)
+  }
   return json
 }
 
 /**
- * Runs `run` and returns, with its result, the IDs of the messages that Gmail confirmed it moved to Trash during the run.
+ * Runs `run` and returns, with its result, the IDs of the messages that Gmail confirmed it moved to Trash during the run:
+ * those of a `trash` request or of a `batchModify` request that Gmail answered with 2xx.
  * Each run keeps its own IDs, also while runs overlap.
  */
 export async function recordTrashed<T>(run: () => Promise<T>): Promise<{ result: T, trashed: ReadonlySet<string> }> {

@@ -66,9 +66,9 @@ export function mailLabelled(message: { id: string, threadId: string }, effect: 
 }
 
 /**
- * The `cleanup.completed` body, or `undefined` when the run trashed nothing. `trashed` holds the IDs that Gmail confirmed
- * it moved to Trash: the result also lists matches that were gone by then. A message that two rules match counts once,
- * for the first.
+ * The `cleanup.completed` body, or `undefined` when the run trashed nothing. `trashed` holds the IDs in the Trash
+ * requests that Gmail accepted: the result also lists matches that were gone by then. A message that two rules match
+ * counts once, for the first.
  */
 export function cleanupCompleted(result: CleanupLabellerResult, trashed: ReadonlySet<string>): CleanupCompleted | undefined {
   if (!result.applied) return
