@@ -94,6 +94,7 @@ let notInstalledLogged = false
  * While LABELLER_WEBHOOK_URL is unset the webhook is off and this does nothing.
  */
 export async function sendMailEvent(body: MailLabelled | CleanupCompleted) {
+  if (!process.env.LABELLER_WEBHOOK_URL?.trim()) return
   try {
     const [error] = await sendWebhook('mail', body, { event: body.event })
     if (error && error.code !== 'WEBHOOKS_URL_UNSET') console.error(`[webhooks] ${body.event} not sent: ${error.code}: ${error.message}`)

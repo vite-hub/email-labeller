@@ -1,7 +1,6 @@
 // doctor-disable-next-line vitehub/no-internal-imports -- ViteHub has no public path for defaultAgentInvocationsDatabase yet; the journal store needs it to pick libSQL or the app Database.
 import { defaultAgentInvocationsDatabase } from '@vite-hub/agent/internal/default-invocations-core'
 import { resolveDefaultAgentInvocations } from '@vite-hub/agent/invocations/app'
-import { createDatabaseAgentInvocationStore } from 'vite-hub/agent/invocations/database'
 import { usageNode } from '@vite-hub/agent/usage'
 import { defineAgentInvocations, type AgentInvocationStore } from 'vite-hub/agent/server'
 import { safeFailure } from './failures.ts'
@@ -62,13 +61,18 @@ function journalStore(): AgentInvocationStore {
   }
 }
 
+async function databaseStore() {
+  const { createDatabaseAgentInvocationStore } = await import('vite-hub/agent/invocations/database')
+  return createDatabaseAgentInvocationStore()
+}
+
 async function selectStore() {
   // On Cloudflare the default journal is the `DB` D1 binding, which is the app Database. Returning before the libSQL
   // import keeps the libSQL client out of the Worker.
   const cloudflare = typeof __LABELLER_CLOUDFLARE__ !== 'undefined' && __LABELLER_CLOUDFLARE__
-  if (cloudflare) return createDatabaseAgentInvocationStore()
+  if (cloudflare) return databaseStore()
   const vercel = typeof __LABELLER_VERCEL__ !== 'undefined' && __LABELLER_VERCEL__
-  if (vercel && !process.env.VITEHUB_AGENT_INVOCATIONS_DATABASE_URL?.trim()) return createDatabaseAgentInvocationStore()
+  if (vercel && !process.env.VITEHUB_AGENT_INVOCATIONS_DATABASE_URL?.trim()) return databaseStore()
 
   const journal = resolveDefaultAgentInvocations()
   const database = journal && defaultAgentInvocationsDatabase(journal)
@@ -76,5 +80,5 @@ async function selectStore() {
     const { createLibsqlAgentInvocationStore } = await import('vite-hub/agent/invocations')
     return createLibsqlAgentInvocationStore({ client: await database.open(), maxAge: false, maxRecords: false })
   }
-  return createDatabaseAgentInvocationStore()
+  return databaseStore()
 }

@@ -124,3 +124,43 @@ test('recordTrashed records the IDs of a batch that adds TRASH, and of no other 
   })
   assert.deepEqual([...trashed], ['m1', 'm2'])
 })
+
+test('overlapping recordTrashed runs keep their trashed IDs isolated', async (t) => {
+  await setupGoogleConnection(t, async () => {
+    await new Promise(resolve => setTimeout(resolve, 10))
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })
+  })
+
+  // Calls outside recordTrashed succeed without recording.
+  await gmailClient({ method: 'GET', path: 'messages/m0' })
+  await gmailClient({ method: 'POST', path: 'messages/m0/trash' })
+
+  const [first, second] = await Promise.all([
+    recordTrashed(async () => {
+      await gmailClient({ method: 'GET', path: 'messages/a1' })
+      await gmailClient({ method: 'POST', path: 'messages/a1/trash' })
+      await gmailClient({ method: 'POST', path: 'messages/batchModify', body: { ids: ['a2'], addLabelIds: ['TRASH'] } })
+    }),
+    recordTrashed(async () => {
+      await gmailClient({ method: 'POST', path: 'messages/b1/trash' })
+      await gmailClient({ method: 'POST', path: 'messages/batchModify', body: { ids: ['b2'], addLabelIds: ['INBOX'] } })
+    }),
+  ])
+
+  assert.deepEqual([...first.trashed], ['a1', 'a2'])
+  assert.deepEqual([...second.trashed], ['b1'])
+})
+
+test('gmailClient picks up a replaced Connections runtime', async (t) => {
+  await setupGoogleConnection(t, () => new Response(JSON.stringify({ source: 'first' }), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  }))
+  assert.deepEqual(await gmailClient({ method: 'GET', path: 'profile' }), { source: 'first' })
+
+  await setupGoogleConnection(t, () => new Response(JSON.stringify({ source: 'second' }), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  }))
+  assert.deepEqual(await gmailClient({ method: 'GET', path: 'profile' }), { source: 'second' })
+})

@@ -369,6 +369,10 @@ test('backfill applies the rule label and its trash action', async () => {
     archived: false, trashed: true, text: 'Labelled a message GitHub/Bots by rule deleteGithubBots and moved it to Trash.',
   })
   assert.equal(hooks.filter(hook => hook.webhook === 'mail').length, 1, JSON.stringify(hooks))
+  // Repeated replay calls with relabel on and off reuse cached agents cleanly.
+  const relabelled = await api('backfill', { ids: ['bot'], relabel: true })
+  assert.equal(relabelled.failed, 0)
+  assert.deepEqual(relabelled.decisions.map(({ messageId, result }) => [messageId, result.label]), [['bot', 'GitHub/Bots']])
 })
 
 test('without LABELLER_GATEWAY, Jev runs on TypeSafe directly with TYPESAFE_API_KEY', async () => {
