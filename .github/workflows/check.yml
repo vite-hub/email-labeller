@@ -29,7 +29,7 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm run check:doctor
       - run: pnpm test
-      - run: node --test test/invocations.test.mjs test/gmail.test.mjs test/alerts.test.mjs
+      - run: node --test test/invocations.test.mjs test/gmail.test.mjs test/alerts.test.mjs test/deploy.test.mjs
       # The Docker image builds the same app for one Node process.
       # The Node test signs Console calls for this public URL.
       - run: pnpm build

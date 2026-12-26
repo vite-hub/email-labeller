@@ -47,6 +47,7 @@ The primary setup path is in [README.md](../README.md#setup). Additional details
 - **Manual Queue creation.** Instead of `pnpm vitehub provision run --host cloudflare`, you can run `pnpm exec wrangler queues create email-labeller-queue--766974656875622d776562686f6f6b73`. After a build, `queues.producers` in `.output/server/wrangler.json` lists this name.
 - **Settings and secrets.** The build copies non-secret settings from `.env` into the Worker config via [`nitro.config.ts`](../nitro.config.ts), so rebuild and redeploy after changing them. Secrets stay on the Worker across deploys. Each `wrangler secret put` also redeploys the Worker's current code.
 - **Deploy checks.** `pnpm run deploy` ([`scripts/deploy.mjs`](../scripts/deploy.mjs)) refuses a build without `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_KV_NAMESPACE_ID`, `GOOGLE_CLIENT_ID`, or the D1 database, stops when the Queue doesn't exist or Wrangler can't check it, and applies pending D1 migrations before deploying.
+- **Worker location.** `pnpm run deploy` reads the region of your D1 database and asks Cloudflare to run the Worker next to it, because each message needs many database calls in sequence. Set `placement` under `cloudflare.wrangler` in [`nitro.config.ts`](../nitro.config.ts) to choose another [location](https://developers.cloudflare.com/workers/configuration/placement/). Cron Triggers ignore it.
 - **First sync.** Until you connect Google, `/api/health` reports failed syncs. Use [backfill](./admin.md#admin-api) for mail that arrived before the first Channel poll.
 
 ### Automated deploys

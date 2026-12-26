@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 
 const configPath = '.output/server/wrangler.json'
@@ -35,6 +35,30 @@ for (const { queue } of config.queues?.producers ?? []) {
   process.stderr.write(output)
   throw new Error(`\`wrangler queues info ${queue}\` failed with exit code ${info.status}, so the deploy stopped before it checked that the Queue exists. Wrangler's output is above`)
 }
+// One labelled message takes about 100 database and state calls in sequence, and Cloudflare runs a Worker near the caller,
+// which can be an ocean away from D1. Regions with one clear counterpart only: D1's `APAC` spans all of Asia.
+const placementRegions = {
+  ENAM: 'aws:us-east-1',
+  WNAM: 'aws:us-west-2',
+  WEUR: 'aws:eu-central-1',
+  EEUR: 'gcp:europe-central2',
+  OC: 'aws:ap-southeast-2',
+}
+if (!config.placement) {
+  const { database_name: name } = config.d1_databases.find(database => database.binding === 'DB')
+  const info = wrangler(['d1', 'info', name, '--json', '--config', configPath], { stdio: 'pipe', encoding: 'utf8' })
+  const d1Region = /"running_in_region":\s*"(\w+)"/.exec(info.stdout)?.[1]
+  const region = placementRegions[d1Region]
+  if (region) {
+    writeFileSync(configPath, JSON.stringify({ ...config, placement: { region } }, null, 2))
+    console.log(`The Worker runs in ${region}, next to its D1 database (${d1Region}).`)
+  }
+  else {
+    process.stderr.write(info.stderr)
+    console.warn(`No Worker placement for the D1 region ${d1Region ?? 'that Wrangler could not read'}, so the Worker runs near each caller.`)
+  }
+}
+
 // The Webhooks deliveries table, from server/databases/default/migrations. Applied migrations are skipped.
 const migrate = wrangler(['d1', 'migrations', 'apply', 'DB', '--remote', '--config', configPath])
 if (migrate.status !== 0) {
