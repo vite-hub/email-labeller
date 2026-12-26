@@ -3,13 +3,26 @@ import { replayChannel } from 'vite-hub/agent/server'
 import labeller from '../agents/labeller'
 import { settings } from './settings'
 
-export async function replay(options: { query: string, max: number, pageToken?: string, ids?: string[], preview?: boolean, relabel?: boolean }) {
-  const agent = defineAgent({
+function createReplayAgent(relabel: boolean) {
+  return defineAgent({
     extends: labeller,
     // Admin previews and backfills do not persist private mail or classification results.
     invocations: false,
-    options: { relabel: options.relabel === true },
+    options: { relabel },
   })
+}
+
+type ReplayAgent = ReturnType<typeof createReplayAgent>
+let replayAgent: ReplayAgent | undefined
+let relabelAgent: ReplayAgent | undefined
+
+function getReplayAgent(relabel: boolean) {
+  if (relabel) return relabelAgent ??= createReplayAgent(true)
+  return replayAgent ??= createReplayAgent(false)
+}
+
+export async function replay(options: { query: string, max: number, pageToken?: string, ids?: string[], preview?: boolean, relabel?: boolean }) {
+  const agent = getReplayAgent(options.relabel === true)
   const result = await replayChannel(agent, 'gmail', {
     dryRun: options.preview === true || settings.LABELLER_DRY_RUN,
     force: true,

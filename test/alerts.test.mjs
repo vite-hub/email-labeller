@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { cleanupCompleted, labelEffect, mailLabelled } from '../server/lib/events.ts'
+import { cleanupCompleted, labelEffect, mailLabelled, sendMailEvent } from '../server/lib/events.ts'
 import { SafeFailureError, safeFailure, withSafeFailure } from '../server/lib/failures.ts'
 
 const mailText = 'Invoice 4411 from ana@example.com is overdue'
@@ -179,4 +179,28 @@ test('cleanupCompleted counts each confirmed message once and stays quiet when n
   assert.equal(cleanupCompleted({ applied: true, rules }, new Set(['c'])).text, 'Cleanup moved 1 message to Trash: old-newsletters 1.')
   assert.equal(cleanupCompleted({ applied: true, rules }, new Set()), undefined)
   assert.equal(cleanupCompleted({ applied: false, rules }, new Set(['a'])), undefined)
+})
+
+test('sendMailEvent is a no-op while LABELLER_WEBHOOK_URL is unset or blank', async (t) => {
+  const logged = t.mock.method(console, 'error', () => {})
+  const previous = process.env.LABELLER_WEBHOOK_URL
+  t.after(() => {
+    if (previous === undefined) delete process.env.LABELLER_WEBHOOK_URL
+    else process.env.LABELLER_WEBHOOK_URL = previous
+  })
+  const event = mailLabelled({ id: 'm1', threadId: 't1' }, {
+    label: 'receipts', rule: null, confidence: 0.9, archived: false, trashed: false,
+  })
+
+  delete process.env.LABELLER_WEBHOOK_URL
+  await sendMailEvent(event)
+  process.env.LABELLER_WEBHOOK_URL = '   '
+  await sendMailEvent(event)
+  assert.equal(logged.mock.callCount(), 0)
+
+  // Once a URL is configured, sendMailEvent calls sendWebhook and logs WEBHOOKS_NOT_INSTALLED once.
+  process.env.LABELLER_WEBHOOK_URL = 'https://example.com/hook'
+  await sendMailEvent(event)
+  await sendMailEvent(event)
+  assert.equal(logged.mock.callCount(), 1)
 })
