@@ -28,6 +28,7 @@ const createGoogleFetch = () => useConnection('google').fetch
 let cachedRuntime: ReturnType<typeof getConnectionsRuntime> | undefined
 let cachedFetch: ReturnType<typeof createGoogleFetch> | undefined
 let profileCache: { fetchedAt: number, response: BufferedResponse } | undefined
+let cachedGrant: string | undefined
 let profileGeneration = 0
 const inFlight = new Map<string, Promise<CoalescedResult>>()
 
@@ -63,11 +64,12 @@ async function bufferResponse(response: Response): Promise<BufferedResponse> {
   }
 }
 
-function isJsonText(text: string): boolean {
+const gmailProfile = v.object({ emailAddress: v.string(), historyId: v.string() })
+
+function isProfile(text: string): boolean {
   if (!text) return false
   try {
-    JSON.parse(text)
-    return true
+    return v.is(gmailProfile, JSON.parse(text))
   }
   catch {
     return false
@@ -88,11 +90,30 @@ async function fetchGmail(url: URL, method: string, body?: unknown): Promise<Res
   const isProfileGet = method === 'GET' && url.href === profileUrl
   const isLabelsGet = method === 'GET' && url.href === labelsUrl
 
-  if (isProfileGet && profileCache && Date.now() - profileCache.fetchedAt < profileCacheTtlMs) {
-    return toResponse(profileCache.response)
-  }
-
   if (isProfileGet || isLabelsGet) {
+    // A revoke and reconnect can replace the mailbox without replacing the runtime.
+    const connection = await runtime.inspect('google').catch((error: unknown) => {
+      if (cachedRuntime === runtime) invalidateProfileCache()
+      throw error
+    })
+    if (cachedRuntime !== runtime) return fetchGmail(url, method, body)
+    const grant = connection.status === 'connected' && connection.account?.id && connection.connectedAt
+      ? JSON.stringify([connection.account.id, connection.connectedAt])
+      : undefined
+    if (!grant || grant !== cachedGrant) {
+      cachedGrant = grant
+      invalidateProfileCache()
+      inFlight.clear()
+    }
+    if (!grant) {
+      const [error, response] = await fetch(url, init)
+      if (error) throw error
+      return response
+    }
+    if (isProfileGet && profileCache && Date.now() - profileCache.fetchedAt < profileCacheTtlMs) {
+      return toResponse(profileCache.response)
+    }
+
     const key = url.href
     const pending = inFlight.get(key)
     if (pending) return unwrapCoalesced(await pending)
@@ -108,7 +129,7 @@ async function fetchGmail(url: URL, method: string, body?: unknown): Promise<Res
       if (response.status === 401 || response.status === 403) {
         if (cachedRuntime === runtime) invalidateProfileCache()
       }
-      else if (isProfileGet && response.ok && isJsonText(buffered.body) && cachedRuntime === runtime && startGen === profileGeneration) {
+      else if (isProfileGet && response.ok && isProfile(buffered.body) && cachedRuntime === runtime && startGen === profileGeneration) {
         profileCache = { fetchedAt: Date.now(), response: buffered }
       }
       return { response: buffered }

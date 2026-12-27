@@ -33,13 +33,14 @@ async function setupGoogleConnection(t, respond) {
     scopes: ['https://www.googleapis.com/auth/gmail.modify'],
     access: { server: { read: true, write: ['fetch'] } },
   })
+  let account
   setConnectionsRuntime({
     definitions: { google: googleConnection },
     store,
     fetch: async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
       if (url === 'https://oauth2.googleapis.com/token') {
-        const claims = Buffer.from(JSON.stringify({ iss: 'https://accounts.google.com', sub: '1', email: 'fixture@example.com', email_verified: true })).toString('base64url')
+        const claims = Buffer.from(JSON.stringify({ iss: 'https://accounts.google.com', sub: account.id, email: account.email, email_verified: true })).toString('base64url')
         return new Response(JSON.stringify({
           access_token: 'fixture-access-token',
           refresh_token: 'fixture-refresh-token',
@@ -53,16 +54,21 @@ async function setupGoogleConnection(t, respond) {
     },
   })
   const runtime = getConnectionsRuntime()
-  const { state } = await runtime.authorize({
-    actor: 'user:test',
-    name: 'google',
-    redirectUri: 'http://127.0.0.1/_vitehub/connections/callback',
-  })
-  await runtime.complete({
-    actor: 'user:test',
-    code: 'fixture-code',
-    state,
-  })
+  async function connect(id, email) {
+    account = { id, email }
+    const { state } = await runtime.authorize({
+      actor: 'user:test',
+      name: 'google',
+      redirectUri: 'http://127.0.0.1/_vitehub/connections/callback',
+    })
+    await runtime.complete({
+      actor: 'user:test',
+      code: 'fixture-code',
+      state,
+    })
+  }
+  await connect('1', 'fixture@example.com')
+  return connect
 }
 
 test('non-JSON Gmail error responses fail with GMAIL_REQUEST_FAILED and HTTP status instead of SyntaxError', async (t) => {
@@ -152,17 +158,38 @@ test('overlapping recordTrashed runs keep their trashed IDs isolated', async (t)
 })
 
 test('gmailClient picks up a replaced Connections runtime', async (t) => {
-  await setupGoogleConnection(t, () => new Response(JSON.stringify({ source: 'first' }), {
+  await setupGoogleConnection(t, () => new Response(JSON.stringify({ emailAddress: 'fixture@example.com', historyId: '1' }), {
     status: 200,
     headers: { 'content-type': 'application/json' },
   }))
-  assert.deepEqual(await gmailClient({ method: 'GET', path: 'profile' }), { source: 'first' })
+  assert.deepEqual(await gmailClient({ method: 'GET', path: 'profile' }), { emailAddress: 'fixture@example.com', historyId: '1' })
 
-  await setupGoogleConnection(t, () => new Response(JSON.stringify({ source: 'second' }), {
+  await setupGoogleConnection(t, () => new Response(JSON.stringify({ emailAddress: 'fixture@example.com', historyId: '2' }), {
     status: 200,
     headers: { 'content-type': 'application/json' },
   }))
-  assert.deepEqual(await gmailClient({ method: 'GET', path: 'profile' }), { source: 'second' })
+  assert.deepEqual(await gmailClient({ method: 'GET', path: 'profile' }), { emailAddress: 'fixture@example.com', historyId: '2' })
+})
+
+test('a Google reconnect changes the cached mailbox without replacing the runtime', async (t) => {
+  let emailAddress = 'fixture@example.com'
+  const connect = await setupGoogleConnection(t, () => Response.json({ emailAddress, historyId: '1' }))
+  const profile = () => gmailClient({ method: 'GET', path: 'profile' })
+  assert.equal((await profile()).emailAddress, emailAddress)
+  emailAddress = 'new@example.com'
+  await getConnectionsRuntime().revoke({ actor: 'user:test', name: 'google' })
+  await connect('2', emailAddress)
+  assert.equal((await profile()).emailAddress, emailAddress)
+})
+
+test('incomplete profiles do not prevent an immediate retry', async (t) => {
+  const valid = { emailAddress: 'fixture@example.com', historyId: '1' }
+  const profiles = [{}, { ...valid, historyId: 1 }, valid]
+  await setupGoogleConnection(t, () => Response.json(profiles.shift()))
+  const profile = () => gmailClient({ method: 'GET', path: 'profile' })
+  assert.deepEqual(await profile(), {})
+  assert.deepEqual(await profile(), { ...valid, historyId: 1 })
+  assert.deepEqual(await profile(), valid)
 })
 
 test('caches GET profile per runtime and returns independent copies on each hit', async (t) => {
