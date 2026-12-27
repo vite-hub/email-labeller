@@ -37,28 +37,94 @@ export function labellerInvocations() {
   })
 }
 
-function journalStore(): AgentInvocationStore {
-  let pending: Promise<AgentInvocationStore> | undefined
-  const load = () => pending ??= selectStore().catch((error) => {
+const batchObservationUpdatesSymbol = Symbol.for('vitehub.agentInvocationBatchObservationUpdates')
+const atomicTerminalReleaseSymbol = Symbol.for('vitehub.agentInvocationAtomicTerminalRelease')
+const instanceLocalSymbol = Symbol.for('vitehub.agentInvocationsInstanceLocal')
+
+type InvocationRecord = NonNullable<Awaited<ReturnType<AgentInvocationStore['get']>>>
+type InvocationSummary = NonNullable<Awaited<ReturnType<AgentInvocationStore['getSummary']>>>
+type InvocationGetOptions = Parameters<AgentInvocationStore['get']>[1]
+type InvocationStep = { key: string, value: string }
+
+export type LabellerInvocationStore = AgentInvocationStore & {
+  deleteUser?: (userId: string) => Promise<readonly string[]> | readonly string[]
+  getMany?: (ids: readonly string[], options?: InvocationGetOptions) => Promise<readonly InvocationRecord[]> | readonly InvocationRecord[]
+  getSteps?: (id: string) => Promise<InvocationStep[]> | InvocationStep[]
+  getSummaries?: (ids: readonly string[]) => Promise<readonly InvocationSummary[]> | readonly InvocationSummary[]
+  putStep?: (id: string, claimId: string, step: InvocationStep) => Promise<boolean> | boolean
+}
+
+export function createLazyJournalStore(select: () => Promise<LabellerInvocationStore>): LabellerInvocationStore {
+  let resolved: LabellerInvocationStore | undefined
+  let pending: Promise<LabellerInvocationStore> | undefined
+  const load = () => pending ??= select().then((loaded) => {
+    resolved = loaded
+    return loaded
+  }, (error) => {
     pending = undefined
     throw error
   })
-  return {
-    open: async () => { await (await load()).open?.() },
-    claim: async (...args) => (await load()).claim(...args),
-    create: async (...args) => (await load()).create(...args),
-    delete: async (...args) => (await load()).delete!(...args),
-    get: async (...args) => (await load()).get(...args),
-    getClaimToken: async (...args) => (await load()).getClaimToken(...args),
-    getSummary: async (...args) => (await load()).getSummary(...args),
-    list: async (...args) => (await load()).list(...args),
-    listAgentNames: async () => (await load()).listAgentNames!(),
-    listCapabilityIds: async (...args) => (await load()).listCapabilityIds!(...args),
-    listTriggeredBy: async (...args) => (await load()).listTriggeredBy!(...args),
-    prune: async (...args) => (await load()).prune!(...args),
-    release: async (...args) => (await load()).release(...args),
-    update: async (...args) => (await load()).update(...args),
+  const forward = <T>(run: (target: LabellerInvocationStore) => T | Promise<T>): T | Promise<T> => (
+    resolved ? run(resolved) : load().then(run)
+  )
+  const store: LabellerInvocationStore = {
+    open: () => forward(async (target) => { await target.open?.() }),
+    claim: (...args) => forward(target => target.claim(...args)),
+    create: (...args) => forward(target => target.create(...args)),
+    delete: (...args) => forward((target) => {
+      if (!target.delete) throw new Error('This Agent Invocation store does not support delete.')
+      return target.delete(...args)
+    }),
+    deleteUser: userId => forward((target) => {
+      if (!target.deleteUser) throw new Error('This Agent Invocation store does not support deleteUser.')
+      return target.deleteUser(userId)
+    }),
+    get: (...args) => forward(target => target.get(...args)),
+    getMany: (ids, options) => ids.length === 0
+      ? []
+      : forward(async (target) => {
+          if (target.getMany) return await target.getMany(ids, options)
+          return (await Promise.all(ids.map(id => target.get(id, options)))).filter(record => record !== undefined)
+        }),
+    getClaimToken: (...args) => forward(target => target.getClaimToken(...args)),
+    getSteps: id => forward(target => target.getSteps ? target.getSteps(id) : []),
+    getSummary: (...args) => forward(target => target.getSummary(...args)),
+    getSummaries: ids => ids.length === 0
+      ? []
+      : forward(async (target) => {
+          if (target.getSummaries) return await target.getSummaries(ids)
+          return (await Promise.all(ids.map(id => target.getSummary(id)))).filter(summary => summary !== undefined)
+        }),
+    list: (...args) => forward(target => target.list(...args)),
+    listAgentNames: () => forward(target => target.listAgentNames!()),
+    listCapabilityIds: (...args) => forward(target => target.listCapabilityIds!(...args)),
+    listTriggeredBy: (...args) => forward(target => target.listTriggeredBy!(...args)),
+    prune: (...args) => forward((target) => {
+      if (!target.prune) throw new Error('This Agent Invocation store does not support prune.')
+      return target.prune(...args)
+    }),
+    putStep: (id, claimId, step) => forward(target => target.putStep ? target.putStep(id, claimId, step) : false),
+    release: (...args) => forward(target => target.release(...args)),
+    update: (...args) => forward(target => target.update(...args)),
   }
+  Object.defineProperties(store, {
+    [batchObservationUpdatesSymbol]: {
+      get: () => Boolean(resolved && Reflect.get(resolved, batchObservationUpdatesSymbol) === true),
+    },
+    [atomicTerminalReleaseSymbol]: {
+      get: () => Boolean(resolved && Reflect.get(resolved, atomicTerminalReleaseSymbol) === true),
+    },
+    [instanceLocalSymbol]: {
+      get: () => (resolved
+        ? Reflect.get(resolved, instanceLocalSymbol)
+        : load().then(target => Reflect.get(target, instanceLocalSymbol))),
+    },
+  })
+  return store
+}
+
+function journalStore(): LabellerInvocationStore {
+  return createLazyJournalStore(selectStore)
 }
 
 async function databaseStore() {
