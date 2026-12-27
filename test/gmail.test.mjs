@@ -164,3 +164,205 @@ test('gmailClient picks up a replaced Connections runtime', async (t) => {
   }))
   assert.deepEqual(await gmailClient({ method: 'GET', path: 'profile' }), { source: 'second' })
 })
+
+test('caches GET profile per runtime and returns independent copies on each hit', async (t) => {
+  let profileFetches = 0
+  let fieldsFetches = 0
+  await setupGoogleConnection(t, (url) => {
+    if (url.endsWith('/profile?fields=emailAddress')) {
+      fieldsFetches += 1
+      return new Response(JSON.stringify({ emailAddress: 'partial@example.com' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    profileFetches += 1
+    return new Response(JSON.stringify({ emailAddress: 'fixture@example.com', historyId: String(profileFetches) }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  })
+
+  const first = await gmailClient({ method: 'GET', path: 'profile' })
+  first.emailAddress = 'mutated@example.com'
+  const second = await gmailClient({ method: 'GET', path: '/profile' })
+  const partial = await gmailClient({ method: 'GET', path: 'profile', query: { fields: 'emailAddress' } })
+
+  assert.equal(profileFetches, 1)
+  assert.equal(fieldsFetches, 1)
+  assert.deepEqual(second, { emailAddress: 'fixture@example.com', historyId: '1' })
+  assert.deepEqual(partial, { emailAddress: 'partial@example.com' })
+})
+
+test('invalidates cached GET profile when GET history returns 404', async (t) => {
+  t.mock.method(console, 'error', () => {})
+  let profileFetches = 0
+  await setupGoogleConnection(t, (url) => {
+    if (url.endsWith('/profile')) {
+      profileFetches += 1
+      return new Response(JSON.stringify({ emailAddress: 'fixture@example.com', historyId: String(profileFetches * 100) }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    return new Response(JSON.stringify({ error: { message: 'Requested entity was not found.' } }), {
+      status: 404,
+      statusText: 'Not Found',
+      headers: { 'content-type': 'application/json' },
+    })
+  })
+
+  assert.deepEqual(await gmailClient({ method: 'GET', path: 'profile' }), { emailAddress: 'fixture@example.com', historyId: '100' })
+  assert.deepEqual(await gmailClient({ method: 'GET', path: 'profile' }), { emailAddress: 'fixture@example.com', historyId: '100' })
+  assert.equal(profileFetches, 1)
+
+  await assert.rejects(
+    gmailClient({ method: 'GET', path: 'history', query: { startHistoryId: '100' } }),
+    { code: 'GMAIL_REQUEST_FAILED', status: 404 },
+  )
+
+  assert.deepEqual(await gmailClient({ method: 'GET', path: 'profile' }), { emailAddress: 'fixture@example.com', historyId: '200' })
+  assert.equal(profileFetches, 2)
+})
+
+test('invalidates cached GET profile on 401 and 403 responses', async (t) => {
+  t.mock.method(console, 'error', () => {})
+  for (const status of [401, 403]) {
+    let profileFetches = 0
+    await setupGoogleConnection(t, (url) => {
+      if (url.endsWith('/profile')) {
+        profileFetches += 1
+        return new Response(JSON.stringify({ emailAddress: 'fixture@example.com', historyId: String(profileFetches) }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ error: { message: 'Auth failed' } }), {
+        status,
+        statusText: status === 401 ? 'Unauthorized' : 'Forbidden',
+        headers: { 'content-type': 'application/json' },
+      })
+    })
+
+    assert.deepEqual(await gmailClient({ method: 'GET', path: 'profile' }), { emailAddress: 'fixture@example.com', historyId: '1' })
+    assert.equal(profileFetches, 1)
+
+    await assert.rejects(
+      gmailClient({ method: 'GET', path: 'messages/m1' }),
+      { code: 'GMAIL_REQUEST_FAILED', status },
+    )
+
+    assert.deepEqual(await gmailClient({ method: 'GET', path: 'profile' }), { emailAddress: 'fixture@example.com', historyId: '2' })
+    assert.equal(profileFetches, 2)
+  }
+})
+
+test('re-fetches GET profile after the 5-minute TTL expires', async (t) => {
+  let now = 1_700_000_000_000
+  t.mock.method(Date, 'now', () => now)
+  let profileFetches = 0
+  await setupGoogleConnection(t, () => {
+    profileFetches += 1
+    return new Response(JSON.stringify({ emailAddress: 'fixture@example.com', historyId: String(profileFetches) }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  })
+
+  assert.deepEqual(await gmailClient({ method: 'GET', path: 'profile' }), { emailAddress: 'fixture@example.com', historyId: '1' })
+  now += 5 * 60_000 - 1
+  assert.deepEqual(await gmailClient({ method: 'GET', path: 'profile' }), { emailAddress: 'fixture@example.com', historyId: '1' })
+  assert.equal(profileFetches, 1)
+
+  now += 1
+  assert.deepEqual(await gmailClient({ method: 'GET', path: 'profile' }), { emailAddress: 'fixture@example.com', historyId: '2' })
+  assert.equal(profileFetches, 2)
+})
+
+test('coalesces concurrent in-flight GET profile and GET labels without caching sequential GET labels', async (t) => {
+  let profileFetches = 0
+  let labelFetches = 0
+  await setupGoogleConnection(t, async (url) => {
+    await new Promise(resolve => setTimeout(resolve, 15))
+    if (url.endsWith('/profile')) {
+      profileFetches += 1
+      return new Response(JSON.stringify({ emailAddress: 'fixture@example.com', historyId: String(profileFetches) }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    labelFetches += 1
+    return new Response(JSON.stringify({ labels: [{ id: `Label_${labelFetches}`, name: 'Receipts' }] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  })
+
+  const [p1, p2] = await Promise.all([
+    gmailClient({ method: 'GET', path: 'profile' }),
+    gmailClient({ method: 'GET', path: 'profile' }),
+  ])
+  assert.equal(profileFetches, 1)
+  assert.deepEqual(p1, { emailAddress: 'fixture@example.com', historyId: '1' })
+  assert.deepEqual(p2, { emailAddress: 'fixture@example.com', historyId: '1' })
+  assert.notEqual(p1, p2)
+
+  const [l1, l2] = await Promise.all([
+    gmailClient({ method: 'GET', path: 'labels' }),
+    gmailClient({ method: 'GET', path: 'labels' }),
+  ])
+  assert.equal(labelFetches, 1)
+  assert.deepEqual(l1, { labels: [{ id: 'Label_1', name: 'Receipts' }] })
+  assert.deepEqual(l2, { labels: [{ id: 'Label_1', name: 'Receipts' }] })
+  assert.notEqual(l1, l2)
+
+  // Sequential GET labels must not be served from cache.
+  const l3 = await gmailClient({ method: 'GET', path: 'labels' })
+  assert.equal(labelFetches, 2)
+  assert.deepEqual(l3, { labels: [{ id: 'Label_2', name: 'Receipts' }] })
+})
+
+test('recovers cleanly after a rejected in-flight GET profile or GET labels request', async (t) => {
+  t.mock.method(console, 'error', () => {})
+  let profileAttempt = 0
+  let labelAttempt = 0
+  await setupGoogleConnection(t, async (url) => {
+    await new Promise(resolve => setTimeout(resolve, 10))
+    if (url.endsWith('/profile')) {
+      profileAttempt += 1
+      if (profileAttempt === 1) throw new TypeError('network down')
+      return new Response(JSON.stringify({ emailAddress: 'fixture@example.com', historyId: 'recovered' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    labelAttempt += 1
+    if (labelAttempt === 1) {
+      return new Response('Upstream error', { status: 502, statusText: 'Bad Gateway' })
+    }
+    return new Response(JSON.stringify({ labels: [{ id: 'INBOX', name: 'INBOX' }] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  })
+
+  const profileSettled = await Promise.allSettled([
+    gmailClient({ method: 'GET', path: 'profile' }),
+    gmailClient({ method: 'GET', path: 'profile' }),
+  ])
+  assert.equal(profileAttempt, 1)
+  assert.equal(profileSettled[0].status, 'rejected')
+  assert.equal(profileSettled[1].status, 'rejected')
+  assert.deepEqual(await gmailClient({ method: 'GET', path: 'profile' }), { emailAddress: 'fixture@example.com', historyId: 'recovered' })
+  assert.equal(profileAttempt, 2)
+
+  const labelSettled = await Promise.allSettled([
+    gmailClient({ method: 'GET', path: 'labels' }),
+    gmailClient({ method: 'GET', path: 'labels' }),
+  ])
+  assert.equal(labelAttempt, 1)
+  assert.equal(labelSettled[0].status, 'rejected')
+  assert.equal(labelSettled[1].status, 'rejected')
+  assert.deepEqual(await gmailClient({ method: 'GET', path: 'labels' }), { labels: [{ id: 'INBOX', name: 'INBOX' }] })
+  assert.equal(labelAttempt, 2)
+})

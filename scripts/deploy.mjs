@@ -36,7 +36,8 @@ for (const { queue } of config.queues?.producers ?? []) {
   throw new Error(`\`wrangler queues info ${queue}\` failed with exit code ${info.status}, so the deploy stopped before it checked that the Queue exists. Wrangler's output is above`)
 }
 // One labelled message takes about 100 database and state calls in sequence, and Cloudflare runs a Worker near the caller,
-// which can be an ocean away from D1. Regions with one clear counterpart only: D1's `APAC` spans all of Asia.
+// which can be an ocean away from D1. Regions with one clear counterpart pin directly; others (such as D1's `APAC`, which
+// spans all of Asia) fall back to Cloudflare Smart Placement.
 const placementRegions = {
   ENAM: 'aws:us-east-1',
   WNAM: 'aws:us-west-2',
@@ -55,7 +56,8 @@ if (!config.placement) {
   }
   else {
     process.stderr.write(info.stderr)
-    console.warn(`No Worker placement for the D1 region ${d1Region ?? 'that Wrangler could not read'}, so the Worker runs near each caller.`)
+    writeFileSync(configPath, JSON.stringify({ ...config, placement: { mode: 'smart' } }, null, 2))
+    console.warn(`No fixed Worker region for D1 region ${d1Region ?? 'that Wrangler could not read'}, so Smart Placement is enabled.`)
   }
 }
 

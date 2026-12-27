@@ -4,23 +4,141 @@ import type { GmailClient } from 'vite-hub/channels/adapters'
 import { getConnectionsRuntime, useConnection } from 'vite-hub/connections/server'
 
 const gmailApi = 'https://gmail.googleapis.com/gmail/v1/users/me/'
+const historyPath = '/gmail/v1/users/me/history'
+const labelsPath = '/gmail/v1/users/me/labels'
+const profileUrl = new URL('profile', gmailApi).href
+const labelsUrl = new URL('labels', gmailApi).href
+const profileCacheTtlMs = 5 * 60_000
 const gmailError = v.object({ error: v.object({ message: v.string() }) })
 // The messages that Gmail moved to Trash in the current `recordTrashed()` run.
 const trashedMessages = new AsyncLocalStorage<Set<string>>()
 const trashPath = /^messages\/([^/]+)\/trash$/
 const trashBatch = v.object({ ids: v.array(v.string()), addLabelIds: v.pipe(v.array(v.string()), v.includes('TRASH')) })
 
+interface BufferedResponse {
+  status: number
+  statusText: string
+  headers: Array<[string, string]>
+  body: string
+}
+
+type CoalescedResult = { error: unknown } | { response: BufferedResponse }
+
 const createGoogleFetch = () => useConnection('google').fetch
 let cachedRuntime: ReturnType<typeof getConnectionsRuntime> | undefined
 let cachedFetch: ReturnType<typeof createGoogleFetch> | undefined
+let profileCache: { fetchedAt: number, response: BufferedResponse } | undefined
+let profileGeneration = 0
+const inFlight = new Map<string, Promise<CoalescedResult>>()
 
-function googleFetch() {
+function invalidateProfileCache() {
+  profileCache = undefined
+  profileGeneration += 1
+  inFlight.delete(profileUrl)
+}
+
+function resolveConnection() {
   const runtime = getConnectionsRuntime()
   if (cachedRuntime !== runtime) {
     cachedRuntime = runtime
     cachedFetch = createGoogleFetch()
+    profileCache = undefined
+    profileGeneration += 1
+    inFlight.clear()
   }
-  return cachedFetch!
+  return { runtime, fetch: cachedFetch! }
+}
+
+function toResponse({ status, statusText, headers, body }: BufferedResponse): Response {
+  const nullBody = status === 204 || status === 205 || status === 304
+  return new Response(nullBody ? null : body, { status, statusText, headers })
+}
+
+async function bufferResponse(response: Response): Promise<BufferedResponse> {
+  return {
+    status: response.status,
+    statusText: response.statusText,
+    headers: Array.from(response.headers.entries()),
+    body: await response.text(),
+  }
+}
+
+function isJsonText(text: string): boolean {
+  if (!text) return false
+  try {
+    JSON.parse(text)
+    return true
+  }
+  catch {
+    return false
+  }
+}
+
+function unwrapCoalesced(result: CoalescedResult): Response {
+  if ('error' in result) throw result.error
+  return toResponse(result.response)
+}
+
+async function fetchGmail(url: URL, method: string, body?: unknown): Promise<Response> {
+  const { runtime, fetch } = resolveConnection()
+  const init = {
+    method,
+    ...(body ? { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } } : {}),
+  }
+  const isProfileGet = method === 'GET' && url.href === profileUrl
+  const isLabelsGet = method === 'GET' && url.href === labelsUrl
+
+  if (isProfileGet && profileCache && Date.now() - profileCache.fetchedAt < profileCacheTtlMs) {
+    return toResponse(profileCache.response)
+  }
+
+  if (isProfileGet || isLabelsGet) {
+    const key = url.href
+    const pending = inFlight.get(key)
+    if (pending) return unwrapCoalesced(await pending)
+
+    const startGen = profileGeneration
+    const promise = (async (): Promise<CoalescedResult> => {
+      const [error, response] = await fetch(url, init)
+      if (error) {
+        if (cachedRuntime === runtime) invalidateProfileCache()
+        return { error }
+      }
+      const buffered = await bufferResponse(response)
+      if (response.status === 401 || response.status === 403) {
+        if (cachedRuntime === runtime) invalidateProfileCache()
+      }
+      else if (isProfileGet && response.ok && isJsonText(buffered.body) && cachedRuntime === runtime && startGen === profileGeneration) {
+        profileCache = { fetchedAt: Date.now(), response: buffered }
+      }
+      return { response: buffered }
+    })()
+    inFlight.set(key, promise)
+    try {
+      return unwrapCoalesced(await promise)
+    }
+    finally {
+      if (inFlight.get(key) === promise) inFlight.delete(key)
+    }
+  }
+
+  const isLabelsMutation = method !== 'GET' && (url.pathname === labelsPath || url.pathname.startsWith(`${labelsPath}/`))
+  if (isLabelsMutation) inFlight.delete(labelsUrl)
+
+  const [error, response] = await fetch(url, init)
+  if (isLabelsMutation && cachedRuntime === runtime) inFlight.delete(labelsUrl)
+  if (error) {
+    if (cachedRuntime === runtime) invalidateProfileCache()
+    throw error
+  }
+  if (
+    response.status === 401
+    || response.status === 403
+    || (method === 'GET' && url.pathname === historyPath && response.status === 404)
+  ) {
+    if (cachedRuntime === runtime) invalidateProfileCache()
+  }
+  return response
 }
 
 /**
@@ -38,11 +156,7 @@ export const gmailClient: GmailClient = async ({ method, path, query, body }) =>
   }
   // `fetch` hands back Gmail's own error responses as data, and reports Connection failures (no grant, refresh
   // rejected, write not allowed) as `error`.
-  const [error, response] = await googleFetch()(url, {
-    method,
-    ...body && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } },
-  })
-  if (error) throw error
+  const response = await fetchGmail(url, method, body)
   const text = await response.text()
   let json: unknown = {}
   if (text) {
