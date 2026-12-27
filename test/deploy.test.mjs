@@ -45,12 +45,20 @@ if (args[1] === 'info') {
 
 const region = name => ({ stdout: JSON.stringify({ name: 'email-labeller', running_in_region: name }, null, 2) })
 
-test('places the Worker next to its D1 database', () => {
-  const result = deploy({ info: region('ENAM') })
-  assert.equal(result.status, 0)
-  assert.deepEqual(result.config.placement, { region: 'aws:us-east-1' })
-  assert.equal(result.config.vars.GOOGLE_CLIENT_ID, 'client')
-  assert.deepEqual(result.calls, ['d1 info', 'd1 migrations', 'deploy --config'])
+test('places the Worker next to its D1 database for mapped regions', () => {
+  for (const [d1Region, expected] of [
+    ['ENAM', 'aws:us-east-1'],
+    ['WNAM', 'aws:us-west-2'],
+    ['WEUR', 'aws:eu-central-1'],
+    ['EEUR', 'gcp:europe-central2'],
+    ['OC', 'aws:ap-southeast-2'],
+  ]) {
+    const result = deploy({ info: region(d1Region) })
+    assert.equal(result.status, 0)
+    assert.deepEqual(result.config.placement, { region: expected })
+    assert.equal(result.config.vars.GOOGLE_CLIENT_ID, 'client')
+    assert.deepEqual(result.calls, ['d1 info', 'd1 migrations', 'deploy --config'])
+  }
 })
 
 test('keeps a placement from nitro.config.ts', () => {
@@ -59,12 +67,12 @@ test('keeps a placement from nitro.config.ts', () => {
   assert.deepEqual(result.calls, ['d1 migrations', 'deploy --config'])
 })
 
-test('deploys without a placement when the region is unknown or unreadable', () => {
+test('falls back to smart placement when the region is unmapped or unreadable', () => {
   for (const info of [region('APAC'), { status: 1, stderr: 'timed out' }]) {
     const result = deploy({ info })
     assert.equal(result.status, 0)
-    assert.equal(result.config.placement, undefined)
-    assert.match(result.stderr, /No Worker placement/)
+    assert.deepEqual(result.config.placement, { mode: 'smart' })
+    assert.match(result.stderr, /Smart Placement/)
     assert.equal(result.calls.at(-1), 'deploy --config')
   }
 })
