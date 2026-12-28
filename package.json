@@ -15,7 +15,7 @@
     "check:doctor": "vite-doctor . --config doctor.config.ts --strict --no-cache --max-warnings 0",
     "preview": "vite preview",
     "deploy": "node --env-file-if-exists=.env scripts/deploy.mjs",
-    "test": "node --test test/preview.test.mjs",
+    "test": "node --test test/preview.test.mjs test/rules.test.mjs",
     "test:node": "node --test test/node-journal.test.mjs"
   },
   "dependencies": {
