@@ -27,6 +27,8 @@ const cases = [
   ['bounce de', mail({ from: 'Mail Delivery System <postmaster@mx.example.test>', subject: 'Unzustellbare Nachricht', headers: { 'content-type': 'multipart/report; boundary="b"' } }), 'none'],
   ['bounce ja', mail({ from: 'Mail Delivery Subsystem <mailer-daemon@mx.example.test>', subject: '配信できませんでした', headers: { 'content-type': 'multipart/report; boundary="b"' } }), 'none'],
   ['bounce ar', mail({ from: 'Mail Delivery Subsystem <mailer-daemon@mx.example.test>', subject: 'تعذر تسليم الرسالة', headers: { 'content-type': 'multipart/report; boundary="b"' } }), 'none'],
+  ['quoted delivery report', mail({ from: 'postmaster@mx.example.test', subject: 'Failure', headers: { 'content-type': 'multipart/report; boundary=b; report-type="delivery-status"' } }), 'none'],
+  ...['disposition-notification', 'feedback-report'].map(type => [type, mail({ from: 'postmaster@mx.example.test', subject: 'Report', headers: { 'content-type': `multipart/report; boundary=b; report-type="${type}"` } }), undefined]),
   ['a report-like word in the subject is not a bounce', mail({ from: 'Ana <ana@mail.example.test>', subject: 'multipart/report', headers: { 'content-type': 'text/plain' } }), undefined],
   // Order mailboxes, in the form with and without a display name.
   ['orders es', mail({ from: 'Tienda <pedidos@shop.example.test>', subject: 'Tu pedido' }), 'Orders'],
@@ -38,7 +40,8 @@ const cases = [
   ['orders da', mail({ from: 'Butik <ordrer@shop.example.test>', subject: 'Din ordre' }), 'Orders'],
   ['orders ja', mail({ from: 'ストア <orders@shop.example.test>', subject: 'ご注文ありがとうございます' }), 'Orders'],
   ['orders ar', mail({ from: 'متجر <orders@shop.example.test>', subject: 'تم استلام طلبك' }), 'Orders'],
-  ['a bare address without a display name is left to the model', mail({ from: 'billing@shop.example.test', subject: 'Invoice' }), undefined],
+  ['bare billing address', mail({ from: 'billing@shop.example.test', subject: 'Invoice' }), 'Orders'],
+  ['bare order address in promotions', mail({ from: 'orders@shop.example.test', subject: 'Receipt', labelIds: ['INBOX', 'CATEGORY_PROMOTIONS'] }), 'Orders'],
   ['orders mailbox on a promotion-category receipt', mail({ from: 'Shop <orders@shop.example.test>', subject: 'Receipt and 10% off', headers: unsubscribe, labelIds: ['INBOX', 'CATEGORY_PROMOTIONS'] }), 'Orders'],
   // Near misses: the mailbox name has to be the whole name before the @.
   ['reorder@ is not order@', mail({ from: 'Shop <reorder@shop.example.test>', subject: 'Back in stock' }), undefined],
