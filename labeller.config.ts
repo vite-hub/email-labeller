@@ -2,6 +2,10 @@ import type { LabellerOptions } from 'vite-hub/presets/labeller'
 
 const github = 'notifications@github.com'
 
+// A text pattern matches anywhere, so `order@` would also match `reorder@` or a display name. `<name@` matches the whole mailbox name
+// of an address in angle brackets. A bare address without a display name is left to Jev.
+const mailbox = (names: string[]) => names.map(name => `/<${name}@/i`)
+
 /**
  * Rules and label descriptions for the ViteHub labeller preset.
  * `pnpm labels:sync` applies label settings through the admin API.
@@ -82,8 +86,14 @@ export default {
     github: { from: github, label: 'GitHub' },
     npmPublish: { from: 'support@npmjs.com', subject: '/^Successfully published/i', label: 'Dev Services' },
     npmStage: { from: 'support@npmjs.com', subject: '/^Successfully staged/i', label: 'Dev Services' },
-    // Uses Gmail's category across senders. Other messages fall through to Jev.
-    promotions: { hasLabel: 'CATEGORY_PROMOTIONS', label: 'Promotions' },
+    // Delivery failures: no label fits, so leave them alone instead of asking Jev.
+    bounces: { header: { 'content-type': '/^multipart\\/report/i' } },
+    // Mailing lists and digests carry a List-Id header in every language.
+    lists: { header: { 'list-id': '/./' }, label: 'Newsletters' },
+    // Mailboxes named for orders, receipts, billing and shipping, in the languages we see.
+    orders: { from: mailbox(['orders', 'order', 'receipts', 'receipt', 'invoice', 'invoices', 'billing', 'tracking', 'shipping', 'pedidos', 'facturacion', 'envios', 'bestellung', 'bestellungen', 'rechnung', 'versand', 'commandes', 'facture', 'encomendas', 'fatura', 'ordini', 'fattura', 'bestellingen', 'factuur', 'ordrer', 'faktura']), label: 'Orders' },
+    // Uses Gmail's category, but only for senders that say they are marketing. A receipt or a bank notice Gmail files as a promotion falls through to Jev.
+    promotions: { hasLabel: 'CATEGORY_PROMOTIONS', from: mailbox(['offers', 'deals', 'marketing', 'promo', 'promos', 'promotions', 'ofertas', 'angebote', 'offres']), header: { 'list-unsubscribe': '/./' }, label: 'Promotions' },
   },
 
   // Moves old messages to Trash once a day. Starred messages are kept. Inactive until LABELLER_CLEANUP_ENABLED=true and LABELLER_DRY_RUN=false.
