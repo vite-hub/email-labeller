@@ -3,6 +3,7 @@ import type { LabellerOptions } from 'vite-hub/presets/labeller'
 const github = 'notifications@github.com'
 
 const orderMailboxes = ['orders', 'order', 'receipts', 'receipt', 'invoice', 'invoices', 'billing', 'tracking', 'shipping', 'pedidos', 'facturacion', 'envios', 'bestellung', 'bestellungen', 'rechnung', 'versand', 'commandes', 'facture', 'encomendas', 'fatura', 'ordini', 'fattura', 'bestellingen', 'factuur', 'ordrer', 'faktura']
+const marketingMailboxes = ['offers', 'deals', 'marketing', 'promo', 'promos', 'promotions', 'ofertas', 'angebote', 'offres']
 
 /**
  * Rules and label descriptions for the ViteHub labeller preset.
@@ -97,10 +98,10 @@ export default {
     orders: { from: orderMailboxes.map(name => `/<${name}@/i`), label: 'Orders' },
     // A bare address starts with the mailbox and contains no display name.
     bareOrders: { from: orderMailboxes.map(name => `/^${name}@/i`), not: { from: ['<', ' ', ','] }, label: 'Orders' },
-    // Uses Gmail's category across senders. Other messages fall through to Jev.
-    promotions: { hasLabel: 'CATEGORY_PROMOTIONS', label: 'Promotions' },
+    // Gmail also files receipts, events and notices as promotions, so the sender has to be a marketing mailbox. Jev decides the rest.
+    promotions: { hasLabel: 'CATEGORY_PROMOTIONS', from: marketingMailboxes.map(name => `/<${name}@/i`), header: { 'list-unsubscribe': '/./' }, label: 'Promotions' },
     // Mailing lists and digests carry a List-Id header in every language.
-    lists: { header: { 'list-id': '/./' }, label: 'Newsletters' },
+    lists: { header: { 'list-id': '/./' }, not: { hasLabel: 'CATEGORY_PROMOTIONS' }, label: 'Newsletters' },
   },
 
   // Moves old messages to Trash once a day. Starred messages are kept. Inactive until LABELLER_CLEANUP_ENABLED=true and LABELLER_DRY_RUN=false.
