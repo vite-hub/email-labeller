@@ -66,15 +66,15 @@ export function mailLabelled(message: { id: string, threadId: string }, effect: 
 }
 
 /**
- * The `cleanup.completed` body, or `undefined` when the run trashed nothing. `trashed` holds the IDs in the Trash
- * requests that Gmail accepted: the result also lists matches that were gone by then. A message that two rules match
- * counts once, for the first.
+ * The `cleanup.completed` body, or `undefined` when the run trashed nothing. Each rule's `trashedIds` holds the IDs
+ * that Gmail confirmed it moved to Trash: `messageIds` also lists matches that were gone by then. A message that two
+ * rules match counts once, for the first.
  */
-export function cleanupCompleted(result: CleanupLabellerResult, trashed: ReadonlySet<string>): CleanupCompleted | undefined {
+export function cleanupCompleted(result: CleanupLabellerResult): CleanupCompleted | undefined {
   if (!result.applied) return
   const counted = new Set<string>()
   const rules = result.rules.flatMap((rule) => {
-    const ids = rule.messageIds.filter(id => trashed.has(id) && !counted.has(id))
+    const ids = rule.trashedIds.filter(id => !counted.has(id))
     for (const id of ids) counted.add(id)
     return ids.length ? [{ rule: rule.rule, trashed: ids.length }] : []
   })

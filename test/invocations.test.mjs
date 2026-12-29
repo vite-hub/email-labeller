@@ -8,7 +8,7 @@ import { defineAgent, runAgent } from 'vite-hub/agent'
 import { createLibsqlAgentInvocationStore } from '@vite-hub/agent/invocations'
 import { installAgentInvocations } from '@vite-hub/agent/invocations/app'
 import { invocationUsage } from '@vite-hub/agent/usage'
-import { labellerInvocations } from '../server/lib/invocations.ts'
+import { createLazyJournalStore, labellerInvocations } from '../server/lib/invocations.ts'
 
 test('the configured SQLite journal keeps existing history and redacts new records', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'labeller-invocations-'))
@@ -103,4 +103,38 @@ test('a Vercel build without VERCEL uses the app Database unless a journal URL i
     createdAt: timestamp, completedAt: timestamp, updatedAt: timestamp, observations: [],
   })
   assert.equal((await labellerInvocations().get('explicit'))?.id, 'explicit')
+})
+
+test('labellerInvocations forwards createAndClaim, batch reads, and store capability symbols', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'labeller-invocations-caps-'))
+  t.after(async () => rm(directory, { recursive: true, force: true }))
+  const url = pathToFileURL(join(directory, 'caps.sqlite')).href
+  const previousUrl = process.env.VITEHUB_AGENT_INVOCATIONS_DATABASE_URL
+  process.env.VITEHUB_AGENT_INVOCATIONS_DATABASE_URL = url
+  t.after(() => {
+    installAgentInvocations({ default: false })
+    if (previousUrl === undefined) delete process.env.VITEHUB_AGENT_INVOCATIONS_DATABASE_URL
+    else process.env.VITEHUB_AGENT_INVOCATIONS_DATABASE_URL = previousUrl
+  })
+  installAgentInvocations({ journal: {
+    projectRoot: directory,
+    libsql: () => import('@vite-hub/agent/internal/default-invocations-libsql'),
+  } })
+
+  const store = createLazyJournalStore()
+  assert.equal(typeof store.createAndClaim, 'function')
+  assert.equal(typeof store.getMany, 'function')
+  assert.equal(typeof store.getSummaries, 'function')
+  assert.equal(Reflect.get(store, Symbol.for('vitehub.agentInvocationCreateAndClaim')), true)
+
+  const now = new Date().toISOString()
+  const created = await store.createAndClaim({
+    id: 'cap-1', agentName: 'labeller', status: 'running', traceId: 'cap-1',
+    createdAt: now, updatedAt: now, observations: [],
+  }, 'claim-1', 30_000)
+  assert.equal(created.claimed, true)
+  assert.equal(Reflect.get(store, Symbol.for('vitehub.agentInvocationBatchObservationUpdates')), true)
+  assert.equal(Reflect.get(store, Symbol.for('vitehub.agentInvocationAtomicTerminalRelease')), true)
+  assert.deepEqual((await store.getMany(['cap-1', 'missing'])).map(record => record.id), ['cap-1'])
+  assert.deepEqual((await store.getSummaries(['cap-1', 'missing'])).map(record => record.id), ['cap-1'])
 })

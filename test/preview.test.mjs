@@ -34,7 +34,11 @@ let historyAddsJev = false
 const trashMissing = new Set()
 // The messages that carry each label, for the cleanup rules' `label:"<name>"` searches.
 const labelled = { Promotions: ['promotions', 'staged'], Security: ['published'] }
-const labels = [{ id: 'INBOX', name: 'INBOX', type: 'system' }, { id: 'CATEGORY_PROMOTIONS', name: 'CATEGORY_PROMOTIONS', type: 'system' }]
+const labels = [
+  { id: 'INBOX', name: 'INBOX', type: 'system' },
+  { id: 'TRASH', name: 'TRASH', type: 'system' },
+  { id: 'CATEGORY_PROMOTIONS', name: 'CATEGORY_PROMOTIONS', type: 'system' },
+]
 const fixtures = [
   ['bot', 'notifications@github.com', 'Re: issue', { 'X-GitHub-Sender': 'renovate[bot]' }],
   ['github', 'notifications@github.com', 'New issue', {}],
@@ -96,10 +100,10 @@ function gmail(method, path, body, query) {
 let server, fixture, entry, config, output, main, base, authorization
 const workers = []
 
-/** Calls an Operation on `POST /_vitehub/rpc`, signed as https://vitehub.dev/docs/console/signed-requests describes. */
+/** Calls an Operation on `POST /_vitehub/rpc/<name>`, signed as https://vitehub.dev/docs/console/signed-requests describes. */
 async function rpc(name, input, { signed = true, app = main } = {}) {
-  const url = new URL('/_vitehub/rpc', app.base)
-  const body = JSON.stringify({ t: 'q', i: 'test', m: name, a: [input] })
+  const url = new URL(`/_vitehub/rpc/${name}`, app.base)
+  const body = JSON.stringify(input ?? {})
   const headers = { 'content-type': 'application/json' }
   if (signed) {
     const time = String(Math.floor(Date.now() / 1000))
@@ -113,8 +117,8 @@ async function rpc(name, input, { signed = true, app = main } = {}) {
   const response = await fetch(url, { method: 'POST', headers, body })
   if (!signed) return response
   const reply = await response.json()
-  assert.equal(reply.e, undefined, `${name}: ${JSON.stringify(reply.e)}\n${app.logs}`)
-  return reply.r
+  assert.equal(reply.ok, true, `${name}: ${JSON.stringify(reply)}\n${app.logs}`)
+  return reply.output
 }
 
 /**
@@ -361,8 +365,8 @@ test('backfill applies the rule label and its trash action', async () => {
   const backfill = await api('backfill', { ids: ['bot'] })
   assert.equal(backfill.failed, 0)
   assert.deepEqual(backfill.decisions.map(({ messageId, result }) => [messageId, result.label]), [['bot', 'GitHub/Bots']])
-  // The preset's hook runs once per message: one label write and one move to Trash.
-  assert.deepEqual(writes.filter(([, id]) => id === 'bot'), [['modify', 'bot', ['GitHub/Bots']], ['trash', 'bot']])
+  // The preset's hook coalesces the label write and move to Trash into one modify request.
+  assert.deepEqual(writes.filter(([, id]) => id === 'bot'), [['modify', 'bot', ['GitHub/Bots', 'TRASH']]])
   // The owner hears what happened, without the subject, sender, or body.
   assert.deepEqual(await receivedHook('mail.labelled'), {
     event: 'mail.labelled', messageId: 'bot', threadId: 'bot', label: 'GitHub/Bots', rule: 'deleteGithubBots', confidence: null,
@@ -419,7 +423,7 @@ test('a failing poll Schedule sends a signed schedule.failed alert without the p
     assert.equal(alert.event, 'schedule.failed')
     assert.equal(alert.schedule, 'gmail')
     // The code and HTTP status of Gmail's answer, not Gmail's error message.
-    assert.deepEqual(alert.error, { message: 'GMAIL_REQUEST_FAILED (HTTP 500)', code: 'GMAIL_REQUEST_FAILED' })
+    assert.deepEqual(alert.error, { message: 'CHANNEL_GMAIL_REQUEST_FAILED (HTTP 500)', code: 'CHANNEL_GMAIL_REQUEST_FAILED' })
     assert.equal(typeof alert.text, 'string')
     await assertNoMailText('schedule.failed')
   }

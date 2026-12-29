@@ -3,7 +3,6 @@ import { cloudflare, typesafe, vercel } from 'vite-hub/gateways'
 import { labeller } from 'vite-hub/presets/labeller'
 import config from '../../labeller.config'
 import { labelEffect, mailLabelled, sendMailEvent } from '../lib/events'
-import { gmailClient } from '../lib/gmail'
 import { labellerInvocations } from '../lib/invocations'
 import { settings } from '../lib/settings'
 
@@ -26,7 +25,7 @@ const options = {
   minConfidence: settings.LABELLER_MIN_CONFIDENCE,
   maxAttempts: 3,
   // Gmail calls go through the `google` Connection (server/connections/google.ts).
-  client: gmailClient,
+  connection: 'google',
 }
 
 export default defineAgent({
