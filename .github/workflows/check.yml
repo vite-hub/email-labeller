@@ -28,8 +28,9 @@ jobs:
       - run: git diff --exit-code server/auto-imports.d.ts
       - run: pnpm typecheck
       - run: pnpm run check:doctor
-      - run: pnpm test
       - run: node --test test/invocations.test.mjs test/gmail.test.mjs test/alerts.test.mjs test/deploy.test.mjs
+      # Keep the Worker for its preview tests before the Node build replaces .output.
+      - run: mv .output .output-worker
       # The Docker image builds the same app for one Node process.
       # The Node test signs Console calls for this public URL.
       - run: pnpm build
@@ -37,7 +38,11 @@ jobs:
           LABELLER_HOST: node
           LABELLER_PUBLIC_URL: http://labeller.test
       - run: pnpm test:node
-      # The same app as Vercel Functions and Cron Jobs.
-      - run: pnpm build
-        env:
-          LABELLER_HOST: vercel
+      - name: Test the Worker and build Vercel Functions and Cron Jobs
+        run: |
+          LABELLER_TEST_OUTPUT=.output-worker/server pnpm test &
+          tests=$!
+          status=0
+          LABELLER_HOST=vercel pnpm build || status=$?
+          wait "$tests" || status=$?
+          exit "$status"

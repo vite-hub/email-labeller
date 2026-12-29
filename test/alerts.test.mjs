@@ -166,19 +166,19 @@ test('mailLabelled describes the pass with IDs and metadata only', () => {
 
 test('cleanupCompleted counts each confirmed message once and stays quiet when nothing was trashed', () => {
   const rules = [
-    { rule: 'promos-30d', messageIds: ['a', 'b', 'gone'] },
-    { rule: 'old-newsletters', messageIds: ['b', 'c'] },
-    { rule: 'nothing-left', messageIds: ['gone'] },
+    { rule: 'promos-30d', query: 'label:"Promotions"', messageIds: ['a', 'b', 'gone'], trashedIds: ['a', 'b'] },
+    { rule: 'old-newsletters', query: 'label:"Newsletters"', messageIds: ['b', 'c'], trashedIds: ['b', 'c'] },
+    { rule: 'nothing-left', query: 'label:"Empty"', messageIds: ['gone'], trashedIds: [] },
   ]
-  assert.deepEqual(cleanupCompleted({ applied: true, rules }, new Set(['a', 'b', 'c'])), {
+  assert.deepEqual(cleanupCompleted({ applied: true, rules }), {
     event: 'cleanup.completed',
     trashed: 3,
     rules: [{ rule: 'promos-30d', trashed: 2 }, { rule: 'old-newsletters', trashed: 1 }],
     text: 'Cleanup moved 3 messages to Trash: promos-30d 2, old-newsletters 1.',
   })
-  assert.equal(cleanupCompleted({ applied: true, rules }, new Set(['c'])).text, 'Cleanup moved 1 message to Trash: old-newsletters 1.')
-  assert.equal(cleanupCompleted({ applied: true, rules }, new Set()), undefined)
-  assert.equal(cleanupCompleted({ applied: false, rules }, new Set(['a'])), undefined)
+  assert.equal(cleanupCompleted({ applied: true, rules: [{ rule: 'old-newsletters', query: 'label:"Newsletters"', messageIds: ['b', 'c'], trashedIds: ['c'] }] }).text, 'Cleanup moved 1 message to Trash: old-newsletters 1.')
+  assert.equal(cleanupCompleted({ applied: true, rules: [{ rule: 'nothing-left', query: 'label:"Empty"', messageIds: ['gone'], trashedIds: [] }] }), undefined)
+  assert.equal(cleanupCompleted({ applied: false, rules }), undefined)
 })
 
 test('sendMailEvent is a no-op while LABELLER_WEBHOOK_URL is unset or blank', async (t) => {

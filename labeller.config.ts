@@ -2,6 +2,8 @@ import type { LabellerOptions } from 'vite-hub/presets/labeller'
 
 const github = 'notifications@github.com'
 
+const orderMailboxes = ['orders', 'order', 'receipts', 'receipt', 'invoice', 'invoices', 'billing', 'tracking', 'shipping', 'pedidos', 'facturacion', 'envios', 'bestellung', 'bestellungen', 'rechnung', 'versand', 'commandes', 'facture', 'encomendas', 'fatura', 'ordini', 'fattura', 'bestellingen', 'factuur', 'ordrer', 'faktura']
+
 /**
  * Rules and label descriptions for the ViteHub labeller preset.
  * `pnpm labels:sync` applies label settings through the admin API.
@@ -82,8 +84,23 @@ export default {
     github: { from: github, label: 'GitHub' },
     npmPublish: { from: 'support@npmjs.com', subject: '/^Successfully published/i', label: 'Dev Services' },
     npmStage: { from: 'support@npmjs.com', subject: '/^Successfully staged/i', label: 'Dev Services' },
+    // Delivery failures: no label fits, so leave them alone instead of asking Jev.
+    bounces: {
+      header: { 'content-type': '/^multipart\\/report/i' },
+      // Some delivery reports omit report-type. Exclude reports that specify another type.
+      not: {
+        header: { 'content-type': 'report-type' },
+        not: { header: { 'content-type': ['report-type=delivery-status', 'report-type="delivery-status"'] } },
+      },
+    },
+    // Mailboxes named for orders, receipts, billing and shipping, in several languages.
+    orders: { from: orderMailboxes.map(name => `/<${name}@/i`), label: 'Orders' },
+    // A bare address starts with the mailbox and contains no display name.
+    bareOrders: { from: orderMailboxes.map(name => `/^${name}@/i`), not: { from: ['<', ' ', ','] }, label: 'Orders' },
     // Uses Gmail's category across senders. Other messages fall through to Jev.
     promotions: { hasLabel: 'CATEGORY_PROMOTIONS', label: 'Promotions' },
+    // Mailing lists and digests carry a List-Id header in every language.
+    lists: { header: { 'list-id': '/./' }, label: 'Newsletters' },
   },
 
   // Moves old messages to Trash once a day. Starred messages are kept. Inactive until LABELLER_CLEANUP_ENABLED=true and LABELLER_DRY_RUN=false.

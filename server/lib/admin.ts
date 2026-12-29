@@ -1,7 +1,7 @@
-import { gmail, pollGmailChannel, syncGmailChannel } from 'vite-hub/channels/adapters'
+import { gmailClient, pollGmailChannel, syncGmailChannel } from 'vite-hub/agent/channels'
+import { gmail } from 'vite-hub/channels/adapters'
 import config from '../../labeller.config'
 import labeller from '../agents/labeller'
-import { gmailClient } from './gmail'
 import type { BackfillInput, LabelsInput, PreviewInput } from './inputs'
 import { replay } from './replay'
 
@@ -21,5 +21,6 @@ export async function sync() {
 
 /** Plans the Gmail labels from `labeller.config.ts`, and creates or updates them with `apply`. */
 export async function labels({ apply, hideUnmanaged }: LabelsInput) {
-  return await syncGmailChannel(gmail({ labels: config.labels, hideUnmanagedLabels: hideUnmanaged, client: gmailClient }), { apply })
+  const client = await gmailClient(labeller.channels.gmail)
+  return await syncGmailChannel(gmail({ labels: config.labels, hideUnmanagedLabels: hideUnmanaged, client }), { apply })
 }

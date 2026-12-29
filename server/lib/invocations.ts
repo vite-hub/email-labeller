@@ -33,30 +33,18 @@ export function labellerInvocations() {
       if (usage) metadata['usage.record'] = usage
       return { ...observation, attributes: metadata }
     },
-    store: journalStore(),
+    store: createLazyJournalStore(),
   })
 }
 
 const batchObservationUpdatesSymbol = Symbol.for('vitehub.agentInvocationBatchObservationUpdates')
 const atomicTerminalReleaseSymbol = Symbol.for('vitehub.agentInvocationAtomicTerminalRelease')
+const createAndClaimSymbol = Symbol.for('vitehub.agentInvocationCreateAndClaim')
 const instanceLocalSymbol = Symbol.for('vitehub.agentInvocationsInstanceLocal')
 
-type InvocationRecord = NonNullable<Awaited<ReturnType<AgentInvocationStore['get']>>>
-type InvocationSummary = NonNullable<Awaited<ReturnType<AgentInvocationStore['getSummary']>>>
-type InvocationGetOptions = Parameters<AgentInvocationStore['get']>[1]
-type InvocationStep = { key: string, value: string }
-
-export type LabellerInvocationStore = AgentInvocationStore & {
-  deleteUser?: (userId: string) => Promise<readonly string[]> | readonly string[]
-  getMany?: (ids: readonly string[], options?: InvocationGetOptions) => Promise<readonly InvocationRecord[]> | readonly InvocationRecord[]
-  getSteps?: (id: string) => Promise<InvocationStep[]> | InvocationStep[]
-  getSummaries?: (ids: readonly string[]) => Promise<readonly InvocationSummary[]> | readonly InvocationSummary[]
-  putStep?: (id: string, claimId: string, step: InvocationStep) => Promise<boolean> | boolean
-}
-
-export function createLazyJournalStore(select: () => Promise<LabellerInvocationStore>): LabellerInvocationStore {
-  let resolved: LabellerInvocationStore | undefined
-  let pending: Promise<LabellerInvocationStore> | undefined
+export function createLazyJournalStore(select: () => Promise<AgentInvocationStore> = selectStore): AgentInvocationStore {
+  let resolved: AgentInvocationStore | undefined
+  let pending: Promise<AgentInvocationStore> | undefined
   const load = () => pending ??= select().then((loaded) => {
     resolved = loaded
     return loaded
@@ -64,13 +52,20 @@ export function createLazyJournalStore(select: () => Promise<LabellerInvocationS
     pending = undefined
     throw error
   })
-  const forward = <T>(run: (target: LabellerInvocationStore) => T | Promise<T>): T | Promise<T> => (
+  const forward = <T>(run: (target: AgentInvocationStore) => T | Promise<T>): T | Promise<T> => (
     resolved ? run(resolved) : load().then(run)
   )
-  const store: LabellerInvocationStore = {
+  const store: AgentInvocationStore = {
     open: () => forward(async (target) => { await target.open?.() }),
     claim: (...args) => forward(target => target.claim(...args)),
     create: (...args) => forward(target => target.create(...args)),
+    createAndClaim: async (input, claimId, leaseMs, claimOptions) => {
+      const loaded = await load()
+      if (loaded.createAndClaim) return await loaded.createAndClaim(input, claimId, leaseMs, claimOptions)
+      const created = await loaded.create(input)
+      const claimed = await loaded.claim(created.record.id, claimId, leaseMs, claimOptions)
+      return { ...created, claimed }
+    },
     delete: (...args) => forward((target) => {
       if (!target.delete) throw new Error('This Agent Invocation store does not support delete.')
       return target.delete(...args)
@@ -107,7 +102,11 @@ export function createLazyJournalStore(select: () => Promise<LabellerInvocationS
     release: (...args) => forward(target => target.release(...args)),
     update: (...args) => forward(target => target.update(...args)),
   }
+  const { claim, create, createAndClaim } = store
   Object.defineProperties(store, {
+    [createAndClaimSymbol]: {
+      get: () => store.create === create && store.claim === claim && store.createAndClaim === createAndClaim,
+    },
     [batchObservationUpdatesSymbol]: {
       get: () => Boolean(resolved && Reflect.get(resolved, batchObservationUpdatesSymbol) === true),
     },
@@ -121,10 +120,6 @@ export function createLazyJournalStore(select: () => Promise<LabellerInvocationS
     },
   })
   return store
-}
-
-function journalStore(): LabellerInvocationStore {
-  return createLazyJournalStore(selectStore)
 }
 
 async function databaseStore() {

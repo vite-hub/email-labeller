@@ -6,18 +6,22 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { createOwnedLibsqlClient } from '@vite-hub/agent/invocations'
+import { createChannelWebhookRouteHandler, installChannelsConsoleHost, markDiscoveredAgentName, setAgentHostCapabilities } from '@vite-hub/agent/server/internal'
 import { drizzle } from 'drizzle-orm/libsql'
+import { defineAgent } from 'vite-hub/agent'
+import { gmailClient, syncGmailChannel } from 'vite-hub/agent/channels'
+import { gmail } from 'vite-hub/channels/adapters'
 import { defineConnection } from 'vite-hub/connections'
 import { google } from 'vite-hub/connections/google'
-import { createDatabaseConnectionStore, getConnectionsRuntime, setConnectionsRuntime } from 'vite-hub/connections/server'
+import { createConnectionsRuntime, createDatabaseConnectionStore } from 'vite-hub/connections/server'
+import googleConnection from '../server/connections/google.ts'
 import { safeFailure } from '../server/lib/failures.ts'
-import { gmailClient, recordTrashed } from '../server/lib/gmail.ts'
 
 async function setupGoogleConnection(t, respond) {
   const directory = await mkdtemp(join(tmpdir(), 'labeller-gmail-'))
   const client = createOwnedLibsqlClient({ url: pathToFileURL(join(directory, 'connections.sqlite')).href })
   t.after(async () => {
-    setConnectionsRuntime(undefined)
+    setAgentHostCapabilities(undefined)
     client.close()
     await rm(directory, { recursive: true, force: true })
   })
@@ -25,16 +29,16 @@ async function setupGoogleConnection(t, respond) {
     db: drizzle({ client }),
     encryptionKeys: [randomBytes(32)],
   })
-  const googleConnection = defineConnection({
+  const connection = defineConnection({
     provider: google({
       clientId: 'fixture-client.apps.googleusercontent.com',
       clientSecret: 'fixture-client-secret',
     }),
-    scopes: ['https://www.googleapis.com/auth/gmail.modify'],
-    access: { server: { read: true, write: ['fetch'] } },
+    scopes: googleConnection.scopes,
+    access: googleConnection.access,
   })
-  setConnectionsRuntime({
-    definitions: { google: googleConnection },
+  const runtime = createConnectionsRuntime({
+    definitions: { google: connection },
     store,
     fetch: async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
@@ -52,115 +56,87 @@ async function setupGoogleConnection(t, respond) {
       return respond(url, init)
     },
   })
-  const runtime = getConnectionsRuntime()
   const { state } = await runtime.authorize({
     actor: 'user:test',
     name: 'google',
     redirectUri: 'http://127.0.0.1/_vitehub/connections/callback',
   })
-  await runtime.complete({
-    actor: 'user:test',
-    code: 'fixture-code',
-    state,
+  await runtime.complete({ actor: 'user:test', code: 'fixture-code', state })
+
+  const capabilities = { connections: { runtime: () => runtime } }
+  setAgentHostCapabilities(capabilities)
+  const agent = defineAgent({
+    channels: { gmail: gmail({ connection: 'google' }) },
+    driver: { run: () => ({ text: 'ok' }) },
   })
+  markDiscoveredAgentName(agent, 'labeller')
+  installChannelsConsoleHost({
+    agents: { labeller: agent },
+    handlers: { labeller: createChannelWebhookRouteHandler(agent) },
+    options: () => ({ capabilities }),
+  })
+  return { agent, runtime }
 }
 
-test('non-JSON Gmail error responses fail with GMAIL_REQUEST_FAILED and HTTP status instead of SyntaxError', async (t) => {
-  const logged = []
-  t.mock.method(console, 'error', (...args) => { logged.push(args.join(' ')) })
-  await setupGoogleConnection(t, () => new Response('<html><title>502 Bad Gateway</title></html>', {
+test('google connection grants agent:labeller unapproved fetch writes and keeps server access', () => {
+  assert.deepEqual(googleConnection.access, {
+    'agent:labeller': { read: true, write: ['fetch'], approve: false },
+    server: { read: true, write: ['fetch'] },
+  })
+})
+
+test('non-JSON Gmail error responses through native connection fail with CHANNEL_GMAIL_REQUEST_FAILED and HTTP status', async (t) => {
+  const { agent } = await setupGoogleConnection(t, () => new Response('<html><title>502 Bad Gateway</title></html>', {
     status: 502,
     statusText: 'Bad Gateway',
     headers: { 'content-type': 'text/html' },
   }))
 
+  const client = await gmailClient(agent.channels.gmail)
   let caught
   try {
-    await gmailClient({ method: 'GET', path: 'history' })
+    await client({ method: 'GET', path: 'history' })
   }
   catch (error) {
     caught = error
   }
-  assert.ok(caught instanceof Error, 'Expected gmailClient to reject on 502 HTML response')
-  assert.equal(caught.code, 'GMAIL_REQUEST_FAILED')
+  assert.ok(caught instanceof Error, 'Expected Gmail connection client to reject on 502 HTML response')
+  assert.equal(caught.code, 'CHANNEL_GMAIL_REQUEST_FAILED')
   assert.equal(caught.status, 502)
   assert.deepEqual(safeFailure(caught), {
-    message: 'GMAIL_REQUEST_FAILED (HTTP 502)',
-    code: 'GMAIL_REQUEST_FAILED',
+    message: 'CHANNEL_GMAIL_REQUEST_FAILED (HTTP 502)',
+    code: 'CHANNEL_GMAIL_REQUEST_FAILED',
     status: 502,
   })
-  assert.ok(logged.some(line => line.includes('502') && line.includes('Bad Gateway')), `Expected status log, got: ${JSON.stringify(logged)}`)
 })
 
-test('recordTrashed records confirmed trashed IDs and skips failed trash responses', async (t) => {
-  t.mock.method(console, 'error', () => {})
-  await setupGoogleConnection(t, (url) => {
-    if (url.includes('msg%201/trash')) return new Response(JSON.stringify({ id: 'msg 1' }), { status: 200, headers: { 'content-type': 'application/json' } })
-    return new Response('Service Unavailable', { status: 503, statusText: 'Service Unavailable', headers: { 'content-type': 'text/plain' } })
+test('native Gmail connection client batches label sync writes via POST /batch/gmail/v1', async (t) => {
+  const urls = []
+  const { agent } = await setupGoogleConnection(t, (url, init) => {
+    urls.push(`${init?.method ?? 'GET'} ${new URL(url).pathname}`)
+    if (url.endsWith('/profile')) {
+      return Response.json({ emailAddress: 'fixture@example.com', historyId: '1' })
+    }
+    if (url.endsWith('/labels')) {
+      return Response.json({ labels: [{ id: 'INBOX', name: 'INBOX', type: 'system' }] })
+    }
+    if (url.endsWith('/batch/gmail/v1')) {
+      const boundary = 'resp_boundary'
+      const body = [
+        `--${boundary}\r\nContent-Type: application/http\r\nContent-ID: <response-item-0>\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{"id":"Label_1","name":"Orders","type":"user"}\r\n`,
+        `--${boundary}\r\nContent-Type: application/http\r\nContent-ID: <response-item-1>\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{"id":"Label_2","name":"Work","type":"user"}\r\n`,
+        `--${boundary}--\r\n`,
+      ].join('')
+      return new Response(body, { status: 200, headers: { 'content-type': `multipart/mixed; boundary=${boundary}` } })
+    }
+    return new Response('Not Found', { status: 404 })
   })
 
-  const { trashed } = await recordTrashed(async () => {
-    await gmailClient({ method: 'POST', path: '/messages/msg%201/trash' })
-    await assert.rejects(
-      gmailClient({ method: 'POST', path: '/messages/msg2/trash' }),
-      { code: 'GMAIL_REQUEST_FAILED', status: 503 },
-    )
-  })
-  assert.deepEqual([...trashed], ['msg 1'])
-})
-
-test('recordTrashed records the IDs of a batch that adds TRASH, and of no other or failed batch', async (t) => {
-  t.mock.method(console, 'error', () => {})
-  await setupGoogleConnection(t, (_url, init) => {
-    if (String(init?.body).includes('missing')) return new Response('Not Found', { status: 404, statusText: 'Not Found' })
-    return new Response(null, { status: 204 })
-  })
-  const batch = body => gmailClient({ method: 'POST', path: 'messages/batchModify', body })
-
-  const { trashed } = await recordTrashed(async () => {
-    await batch({ ids: ['m1', 'm2'], addLabelIds: ['TRASH'], removeLabelIds: ['INBOX'] })
-    await batch({ ids: ['m3'], removeLabelIds: ['INBOX'] })
-    await assert.rejects(batch({ ids: ['m4', 'missing'], addLabelIds: ['TRASH'] }), { code: 'GMAIL_REQUEST_FAILED', status: 404 })
-  })
-  assert.deepEqual([...trashed], ['m1', 'm2'])
-})
-
-test('overlapping recordTrashed runs keep their trashed IDs isolated', async (t) => {
-  await setupGoogleConnection(t, async () => {
-    await new Promise(resolve => setTimeout(resolve, 10))
-    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })
-  })
-
-  // Calls outside recordTrashed succeed without recording.
-  await gmailClient({ method: 'GET', path: 'messages/m0' })
-  await gmailClient({ method: 'POST', path: 'messages/m0/trash' })
-
-  const [first, second] = await Promise.all([
-    recordTrashed(async () => {
-      await gmailClient({ method: 'GET', path: 'messages/a1' })
-      await gmailClient({ method: 'POST', path: 'messages/a1/trash' })
-      await gmailClient({ method: 'POST', path: 'messages/batchModify', body: { ids: ['a2'], addLabelIds: ['TRASH'] } })
-    }),
-    recordTrashed(async () => {
-      await gmailClient({ method: 'POST', path: 'messages/b1/trash' })
-      await gmailClient({ method: 'POST', path: 'messages/batchModify', body: { ids: ['b2'], addLabelIds: ['INBOX'] } })
-    }),
-  ])
-
-  assert.deepEqual([...first.trashed], ['a1', 'a2'])
-  assert.deepEqual([...second.trashed], ['b1'])
-})
-
-test('gmailClient picks up a replaced Connections runtime', async (t) => {
-  await setupGoogleConnection(t, () => new Response(JSON.stringify({ source: 'first' }), {
-    status: 200,
-    headers: { 'content-type': 'application/json' },
-  }))
-  assert.deepEqual(await gmailClient({ method: 'GET', path: 'profile' }), { source: 'first' })
-
-  await setupGoogleConnection(t, () => new Response(JSON.stringify({ source: 'second' }), {
-    status: 200,
-    headers: { 'content-type': 'application/json' },
-  }))
-  assert.deepEqual(await gmailClient({ method: 'GET', path: 'profile' }), { source: 'second' })
+  const client = await gmailClient(agent.channels.gmail)
+  const synced = await syncGmailChannel(gmail({
+    labels: { Orders: { description: 'Orders' }, Work: { description: 'Work' } },
+    client,
+  }), { apply: true })
+  assert.equal(synced.applied, true)
+  assert.ok(urls.includes('POST /batch/gmail/v1'), `Expected multipart batch call, got: ${JSON.stringify(urls)}`)
 })
