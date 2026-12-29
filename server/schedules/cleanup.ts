@@ -6,7 +6,7 @@ import { settings } from '../lib/settings'
 export default defineSchedule({
   cron: '0 4 * * *',
   manual: true,
-  async handler() {
+  async run() {
     if (!settings.LABELLER_CLEANUP_ENABLED || settings.LABELLER_DRY_RUN) return
     await withSafeFailure('cleanup', async () => {
       await cleanup()

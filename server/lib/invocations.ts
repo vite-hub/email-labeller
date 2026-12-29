@@ -33,32 +33,65 @@ export function labellerInvocations() {
       if (usage) metadata['usage.record'] = usage
       return { ...observation, attributes: metadata }
     },
-    store: journalStore(),
+    store: createLazyJournalStore(),
   })
 }
 
-function journalStore(): AgentInvocationStore {
+const batchObservationUpdatesSymbol = Symbol.for('vitehub.agentInvocationBatchObservationUpdates')
+const atomicTerminalReleaseSymbol = Symbol.for('vitehub.agentInvocationAtomicTerminalRelease')
+const createAndClaimSymbol = Symbol.for('vitehub.agentInvocationCreateAndClaim')
+
+export function createLazyJournalStore(): AgentInvocationStore {
   let pending: Promise<AgentInvocationStore> | undefined
-  const load = () => pending ??= selectStore().catch((error) => {
+  let resolved: AgentInvocationStore | undefined
+  const load = () => pending ??= selectStore().then((store) => {
+    resolved = store
+    return store
+  }).catch((error) => {
     pending = undefined
     throw error
   })
-  return {
+  const store: AgentInvocationStore = {
     open: async () => { await (await load()).open?.() },
     claim: async (...args) => (await load()).claim(...args),
     create: async (...args) => (await load()).create(...args),
+    createAndClaim: async (input, claimId, leaseMs, claimOptions) => {
+      const loaded = await load()
+      if (loaded.createAndClaim) return await loaded.createAndClaim(input, claimId, leaseMs, claimOptions)
+      const created = await loaded.create(input)
+      const claimed = await loaded.claim(created.record.id, claimId, leaseMs, claimOptions)
+      return { ...created, claimed }
+    },
     delete: async (...args) => (await load()).delete!(...args),
+    deleteUser: async (...args) => (await load()).deleteUser!(...args),
     get: async (...args) => (await load()).get(...args),
+    getMany: async (...args) => (await load()).getMany!(...args),
     getClaimToken: async (...args) => (await load()).getClaimToken(...args),
+    getSteps: async (...args) => (await load()).getSteps!(...args),
     getSummary: async (...args) => (await load()).getSummary(...args),
+    getSummaries: async (...args) => (await load()).getSummaries!(...args),
     list: async (...args) => (await load()).list(...args),
     listAgentNames: async () => (await load()).listAgentNames!(),
     listCapabilityIds: async (...args) => (await load()).listCapabilityIds!(...args),
     listTriggeredBy: async (...args) => (await load()).listTriggeredBy!(...args),
     prune: async (...args) => (await load()).prune!(...args),
+    putStep: async (...args) => (await load()).putStep!(...args),
     release: async (...args) => (await load()).release(...args),
     update: async (...args) => (await load()).update(...args),
   }
+  const { claim, create, createAndClaim } = store
+  Object.defineProperties(store, {
+    [createAndClaimSymbol]: {
+      get: () => store.create === create && store.claim === claim && store.createAndClaim === createAndClaim,
+    },
+    [batchObservationUpdatesSymbol]: {
+      get: () => Boolean(resolved && Reflect.get(resolved, batchObservationUpdatesSymbol) === true),
+    },
+    [atomicTerminalReleaseSymbol]: {
+      get: () => Boolean(resolved && Reflect.get(resolved, atomicTerminalReleaseSymbol) === true),
+    },
+  })
+  return store
 }
 
 async function databaseStore() {

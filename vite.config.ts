@@ -83,7 +83,7 @@ const routeImports = unimport.vite({
   imports: [
     ...['defineEventHandler', 'readValidatedBody'].map(name => ({ name, from: 'nitro/h3' })),
     ...['checkServiceToken', 'requireServiceToken'].map(name => ({ name, from: 'vite-hub/env' })),
-    { name: 'gmailChannelStatus', from: 'vite-hub/channels/adapters' },
+    { name: 'gmailChannelStatus', from: 'vite-hub/agent/channels' },
     ...fromLib('admin', ['backfill', 'labels', 'preview', 'sync']),
     ...fromLib('cleanup', ['cleanup']),
     ...fromLib('inputs', ['backfillInput', 'labelsInput', 'previewInput']),

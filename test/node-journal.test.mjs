@@ -17,10 +17,10 @@ const consoleKey = generateKeyPairSync('ed25519').privateKey
 const seeded = 'inv_before_upgrade'
 let directory, app, base, logs = ''
 
-/** Calls an Operation on `POST /_vitehub/rpc`, signed as the Console signs it. */
+/** Calls an Operation on `POST /_vitehub/rpc/<name>`, signed as the Console signs it. */
 async function rpc(name, input) {
-  const url = new URL('/_vitehub/rpc', publicUrl)
-  const body = JSON.stringify({ t: 'q', i: 'test', m: name, a: [input] })
+  const url = new URL(`/_vitehub/rpc/${name}`, publicUrl)
+  const body = JSON.stringify(input ?? {})
   const time = String(Math.floor(Date.now() / 1000))
   const digest = createHash('sha256').update(body).digest('base64url')
   const caller = Buffer.from(JSON.stringify({ via: 'cli' })).toString('base64url')
@@ -29,8 +29,8 @@ async function rpc(name, input) {
   const response = await fetch(new URL(url.pathname, base), { method: 'POST', body, headers: { 'content-type': 'application/json', 'x-vitehub-caller': caller,
     'x-vitehub-signature': `key=TEST, t=${time}, origin=${url.origin}, body=${digest}, v1=${signature}` } })
   const reply = await response.json()
-  assert.equal(reply.e, undefined, `${name}: ${JSON.stringify(reply.e)}\n${logs}`)
-  return reply.r
+  assert.equal(reply.ok, true, `${name}: ${JSON.stringify(reply)}\n${logs}`)
+  return reply.output
 }
 
 before(async () => {
