@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { defineAgent, runAgent } from 'vite-hub/agent'
+import { defineAgentInvocations } from 'vite-hub/agent/server'
+import { createDatabaseAgentInvocationStore } from 'vite-hub/agent/invocations/database'
 import { createLibsqlAgentInvocationStore } from '@vite-hub/agent/invocations'
 import { installAgentInvocations } from '@vite-hub/agent/invocations/app'
 import { invocationUsage } from '@vite-hub/agent/usage'
@@ -137,4 +139,184 @@ test('labellerInvocations forwards createAndClaim, batch reads, and store capabi
   assert.equal(Reflect.get(store, Symbol.for('vitehub.agentInvocationAtomicTerminalRelease')), true)
   assert.deepEqual((await store.getMany(['cap-1', 'missing'])).map(record => record.id), ['cap-1'])
   assert.deepEqual((await store.getSummaries(['cap-1', 'missing'])).map(record => record.id), ['cap-1'])
+})
+
+function makeMockStore({ batchCapable = true, instanceLocal = false, withExtensions = true } = {}) {
+  const calls = { open: 0, get: 0, getMany: 0, getSummary: 0, getSummaries: 0, getSteps: 0, putStep: 0, deleteUser: 0 }
+  const timestamp = new Date().toISOString()
+  const record = id => ({ id, agentName: 'labeller', status: 'completed', traceId: id, createdAt: timestamp, updatedAt: timestamp, observations: [] })
+  const summary = id => ({ id, agentName: 'labeller', status: 'completed', createdAt: timestamp, updatedAt: timestamp })
+  const store = {
+    async open() { calls.open++ },
+    async claim() { return true },
+    async create(input) { return { created: true, record: { ...input, observations: [] } } },
+    async delete() { return 'deleted' },
+    async get(id) { calls.get++; return id === 'missing' ? undefined : record(id) },
+    async getClaimToken() { return undefined },
+    async getSummary(id) { calls.getSummary++; return id === 'missing' ? undefined : summary(id) },
+    async list() { return { invocations: [] } },
+    async listAgentNames() { return ['labeller'] },
+    async listCapabilityIds() { return [] },
+    async listTriggeredBy() { return [] },
+    async prune() { return { dryRun: false, ids: [] } },
+    async release() {},
+    async update(id) { return record(id) },
+    ...(withExtensions
+      ? {
+          async deleteUser(userId) { calls.deleteUser++; return [`del_${userId}`] },
+          async getMany(ids) { calls.getMany++; return ids.filter(id => id !== 'missing').map(record) },
+          async getSteps(id) { calls.getSteps++; return [{ key: `step_${id}`, value: 'ok' }] },
+          async getSummaries(ids) { calls.getSummaries++; return ids.filter(id => id !== 'missing').map(summary) },
+          async putStep() { calls.putStep++; return true },
+        }
+      : {}),
+  }
+  if (batchCapable) {
+    Object.defineProperty(store, Symbol.for('vitehub.agentInvocationBatchObservationUpdates'), { get: () => true })
+    Object.defineProperty(store, Symbol.for('vitehub.agentInvocationAtomicTerminalRelease'), { get: () => true })
+  }
+  if (instanceLocal) {
+    Object.defineProperty(store, Symbol.for('vitehub.agentInvocationsInstanceLocal'), { get: () => true })
+  }
+  return { store, calls }
+}
+
+test('createLazyJournalStore forwards capability symbols and batch/extension methods', async () => {
+  const batchSymbol = Symbol.for('vitehub.agentInvocationBatchObservationUpdates')
+  const atomicReleaseSymbol = Symbol.for('vitehub.agentInvocationAtomicTerminalRelease')
+  const instanceLocalSymbol = Symbol.for('vitehub.agentInvocationsInstanceLocal')
+
+  const { store: inner, calls } = makeMockStore({ batchCapable: true, instanceLocal: true, withExtensions: true })
+  let selectCalls = 0
+  const lazy = createLazyJournalStore(async () => {
+    selectCalls++
+    return inner
+  })
+
+  // Before loading, capability checks stay false without triggering select().
+  assert.equal(Reflect.get(lazy, batchSymbol), false)
+  assert.equal(Reflect.get(lazy, atomicReleaseSymbol), false)
+  assert.equal(selectCalls, 0)
+
+  // Empty batch requests short-circuit without loading the store.
+  assert.deepEqual(await lazy.getSummaries([]), [])
+  assert.deepEqual(await lazy.getMany([]), [])
+  assert.equal(selectCalls, 0)
+
+  // Once opened, symbols and batch/extension methods forward directly to the underlying store.
+  await lazy.open()
+  assert.equal(selectCalls, 1)
+  assert.equal(calls.open, 1)
+  assert.equal(Reflect.get(lazy, batchSymbol), true)
+  assert.equal(Reflect.get(lazy, atomicReleaseSymbol), true)
+  assert.equal(await Reflect.get(lazy, instanceLocalSymbol), true)
+
+  const summaries = await lazy.getSummaries(['a', 'b', 'c'])
+  assert.deepEqual(summaries.map(s => s.id), ['a', 'b', 'c'])
+  assert.equal(calls.getSummaries, 1)
+  assert.equal(calls.getSummary, 0)
+
+  const records = await lazy.getMany(['a', 'b'])
+  assert.deepEqual(records.map(r => r.id), ['a', 'b'])
+  assert.equal(calls.getMany, 1)
+  assert.equal(calls.get, 0)
+
+  assert.equal(await lazy.putStep('a', 'claim_1', { key: 'k', value: 'v' }), true)
+  assert.deepEqual(await lazy.getSteps('a'), [{ key: 'step_a', value: 'ok' }])
+  assert.deepEqual(await lazy.deleteUser('user_1'), ['del_user_1'])
+  assert.equal(calls.putStep, 1)
+  assert.equal(calls.getSteps, 1)
+  assert.equal(calls.deleteUser, 1)
+})
+
+test('createLazyJournalStore falls back cleanly when the loaded store lacks optional methods or symbols', async () => {
+  const batchSymbol = Symbol.for('vitehub.agentInvocationBatchObservationUpdates')
+  const atomicReleaseSymbol = Symbol.for('vitehub.agentInvocationAtomicTerminalRelease')
+  const instanceLocalSymbol = Symbol.for('vitehub.agentInvocationsInstanceLocal')
+
+  const { store: inner, calls } = makeMockStore({ batchCapable: false, instanceLocal: false, withExtensions: false })
+  const lazy = createLazyJournalStore(async () => inner)
+
+  await lazy.open()
+  assert.equal(Reflect.get(lazy, batchSymbol), false)
+  assert.equal(Reflect.get(lazy, atomicReleaseSymbol), false)
+  assert.equal(await Reflect.get(lazy, instanceLocalSymbol), undefined)
+
+  const summaries = await lazy.getSummaries(['a', 'missing', 'b'])
+  assert.deepEqual(summaries.map(s => s.id), ['a', 'b'])
+  assert.equal(calls.getSummary, 3)
+
+  const records = await lazy.getMany(['a', 'missing'])
+  assert.deepEqual(records.map(r => r.id), ['a'])
+  assert.equal(calls.get, 2)
+
+  assert.deepEqual(await lazy.getSteps('a'), [])
+  assert.equal(await lazy.putStep('a', 'claim_1', { key: 'k', value: 'v' }), false)
+  await assert.rejects(Promise.resolve().then(() => lazy.deleteUser('user_1')), /deleteUser/)
+})
+
+test('createLazyJournalStore retries after a failed lazy load and shares in-flight loads', async () => {
+  const batchSymbol = Symbol.for('vitehub.agentInvocationBatchObservationUpdates')
+  const { store: inner } = makeMockStore({ batchCapable: true })
+  let attempts = 0
+  const lazy = createLazyJournalStore(async () => {
+    attempts++
+    if (attempts === 1) throw new Error('transient open failure')
+    return inner
+  })
+
+  await assert.rejects(Promise.all([lazy.getSummary('a'), lazy.getSummary('b')]), /transient open failure/)
+  assert.equal(attempts, 1)
+  assert.equal(Reflect.get(lazy, batchSymbol), false)
+
+  const summary = await lazy.getSummary('a')
+  assert.equal(summary?.id, 'a')
+  assert.equal(attempts, 2)
+  assert.equal(Reflect.get(lazy, batchSymbol), true)
+
+  // Subsequent calls reuse the resolved store without re-invoking select().
+  await lazy.getSummary('b')
+  assert.equal(attempts, 2)
+})
+
+test('the agent batches observations and releases the claim in the terminal update', async (t) => {
+  const batch = Symbol.for('vitehub.agentInvocationBatchObservationUpdates')
+  const atomic = Symbol.for('vitehub.agentInvocationAtomicTerminalRelease')
+  const database = createDatabaseAgentInvocationStore()
+  assert.ok(batch in database && atomic in database)
+  assert.equal(typeof database.getMany, 'function')
+  assert.equal(typeof database.getSummaries, 'function')
+
+  const directory = await mkdtemp(join(tmpdir(), 'labeller-counts-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  async function measure(enabled) {
+    const url = pathToFileURL(join(directory, `${enabled}.sqlite`)).href
+    const inner = createLibsqlAgentInvocationStore({ url })
+    const lazy = createLazyJournalStore(async () => inner)
+    const calls = { update: 0, release: 0 }
+    const store = new Proxy(lazy, {
+      get(target, key) {
+        if (!enabled && (key === batch || key === atomic)) return false
+        if (key === 'update' || key === 'release') {
+          return (...args) => {
+            calls[key]++
+            return target[key](...args)
+          }
+        }
+        return target[key]
+      },
+    })
+    const agent = defineAgent({
+      name: 'labeller', runtime: false, invocations: defineAgentInvocations({ store }),
+      driver: { run: () => ({ text: 'done' }) },
+    })
+    const [error] = await runAgent(agent, { prompt: 'test' })
+    assert.ifError(error)
+    return calls
+  }
+  const baseline = await measure(false)
+  const batched = await measure(true)
+  assert.ok(batched.update < baseline.update)
+  assert.equal(baseline.release, 1)
+  assert.equal(batched.release, 0)
 })
