@@ -94,7 +94,7 @@ export default {
   },
   rules: {
     github: { from: 'notifications@github.com', label: 'GitHub' },
-    promotions: { hasLabel: 'CATEGORY_PROMOTIONS', from: ['/<deals@/i', '/<offers@/i'], label: 'Promotions' },
+    promotions: { hasLabel: 'CATEGORY_PROMOTIONS', from: ['/<deals@/i', '/<offers@/i'], header: { 'list-unsubscribe': '/./' }, label: 'Promotions' },
   },
   cleanup: {
     promotions: { label: 'Promotions', olderThan: 14 }, // days
