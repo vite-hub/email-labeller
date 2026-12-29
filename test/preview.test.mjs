@@ -44,7 +44,7 @@ const fixtures = [
   ['github', 'notifications@github.com', 'New issue', {}],
   ['published', 'support@npmjs.com', 'Successfully published package', {}],
   ['staged', 'support@npmjs.com', 'Successfully staged package', {}],
-  ['promotions', 'offers@example.com', 'Offer', {}],
+  ['promotions', 'Shop <offers@example.com>', 'Offer', { 'List-Unsubscribe': '<https://shop.example.com/unsubscribe>' }],
 ]
 const toMessage = ([id, from, subject, headers, text = 'Fixture email']) => ({
   id, threadId: id, internalDate: '1793900000000', labelIds: id === 'promotions' ? ['INBOX', 'CATEGORY_PROMOTIONS'] : ['INBOX'],

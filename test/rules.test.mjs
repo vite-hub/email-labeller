@@ -15,6 +15,7 @@ async function decide(message) {
   return result?.label
 }
 
+const promotionsTab = ['INBOX', 'CATEGORY_PROMOTIONS']
 const unsubscribe = { 'list-unsubscribe': '<https://news.example.test/u>' }
 
 // [name, message, expected label]. `undefined` means no rule decides and the model is asked.
@@ -50,9 +51,14 @@ const cases = [
   ['orders@ in a display name', mail({ from: '"orders@shop.example.test" <sam@mail.example.test>', subject: 'Hello' }), undefined],
   ['orders@ in the subject', mail({ from: 'Sam <sam@mail.example.test>', subject: 'orders@shop.example.test' }), undefined],
   ['unquoted orders@ in a display name', mail({ from: 'orders@shop.example.test <sam@mail.example.test>', subject: 'Hello' }), undefined],
-  // Gmail's category still decides promotions, also when the shop sends them through a list.
-  ['promotion', mail({ from: 'Shop <info@shop.example.test>', subject: '40% off', headers: unsubscribe, labelIds: ['INBOX', 'CATEGORY_PROMOTIONS'] }), 'Promotions'],
-  ['promotion sent through a list', mail({ from: 'Shop <info@shop.example.test>', subject: '40% off', headers: { ...unsubscribe, 'list-id': '<offers.shop.example.test>' }, labelIds: ['INBOX', 'CATEGORY_PROMOTIONS'] }), 'Promotions'],
+  // Promotions need a marketing mailbox, Gmail's category and an unsubscribe header.
+  ...['deals', 'ofertas', 'angebote'].map(name => [`promotion from ${name}@`, mail({ from: `Shop <${name}@shop.example.test>`, subject: '40%', headers: unsubscribe, labelIds: promotionsTab }), 'Promotions']),
+  ['promotion sent through a list', mail({ from: 'Shop <deals@shop.example.test>', subject: '40% off', headers: { ...unsubscribe, 'list-id': '<offers.shop.example.test>' }, labelIds: promotionsTab }), 'Promotions'],
+  ['receipt in the promotions tab', mail({ from: 'Shop <info@shop.example.test>', subject: 'Your receipt', headers: unsubscribe, labelIds: promotionsTab }), undefined],
+  ['list message in the promotions tab', mail({ from: 'Shop <info@shop.example.test>', subject: '40% off', headers: { ...unsubscribe, 'list-id': '<offers.shop.example.test>' }, labelIds: promotionsTab }), undefined],
+  ['marketing mailbox outside the promotions tab', mail({ from: 'Shop <deals@shop.example.test>', subject: '40% off', headers: unsubscribe }), undefined],
+  ['marketing mailbox without unsubscribe', mail({ from: 'Shop <deals@shop.example.test>', subject: '40% off', labelIds: promotionsTab }), undefined],
+  ['predeals@ is not deals@', mail({ from: 'Shop <predeals@shop.example.test>', subject: '40% off', headers: unsubscribe, labelIds: promotionsTab }), undefined],
   // Existing rules still apply.
   ['github', mail({ from: 'GitHub <notifications@github.com>', subject: 'New issue', headers: { 'x-github-sender': 'octocat' } }), 'GitHub'],
   ['npm publish', mail({ from: 'npm <support@npmjs.com>', subject: 'Successfully published pkg@1.0.0' }), 'Dev Services'],
