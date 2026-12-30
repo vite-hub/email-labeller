@@ -113,4 +113,4 @@ The labeller starts the Gmail watch on its next poll and renews it before it exp
 - Polling and push use the Gmail Channel mailbox lock. The Channel owns retry and skipped-message state.
 - A message that fails three syncs is skipped and listed in `/api/health`. Backfill its ID to retry.
 - Changing rules or label descriptions affects new mail only. Backfill with `relabel: true` to redo old mail.
-- The project pins a Nitro release candidate and a ViteHub main preview, `73eeef4`. `vite-hub` and every `@vite-hub/*` dependency in [`package.json`](../package.json) use the same pkg.pr.new build. To move to another build, change the URLs and run `pnpm update vite-hub "@vite-hub/*"`.
+- The project pins a Nitro release candidate and ViteHub `0.19.0`. `vite-hub` and every `@vite-hub/*` dependency in [`package.json`](../package.json) use the same release. To move to another one, change the versions and run `pnpm update vite-hub "@vite-hub/*"`.
