@@ -492,3 +492,16 @@ describe('enabled cleanup', () => {
     finally { trashMissing.clear() }
   })
 })
+
+// A third Worker whose first Agent work is an admin replay: no poll, push or preview has loaded the Agent host yet.
+describe('a Worker that has handled no mail yet', () => {
+  let app
+  before(async () => { app = await startWorker({}) })
+
+  test('backfill reaches Gmail through the google Connection and labels the message', async () => {
+    const backfill = await api('backfill', { ids: ['github'] }, { app })
+    assert.equal(backfill.failed, 0, app.logs)
+    assert.deepEqual(backfill.decisions.map(({ messageId }) => messageId), ['github'])
+    assert.equal(writes.filter(([action, id]) => action === 'modify' && id === 'github').length, 1, JSON.stringify(writes))
+  })
+})
